@@ -525,7 +525,7 @@ class AvatarWallpaperService : WallpaperService() {
                     
                     val density = resources.displayMetrics.density
                     val isLandscape = width > height
-                    val overlayCenterOffsetY = (if (isLandscape) 38f else 15f) * density
+                    val overlayCenterOffsetY = (if (isLandscape) 38f else 0f) * density
 
                     // Baseline geometric center coordinates: locked to true screen midline & InputOverlay
                     val baseCx = width / 2f
@@ -1553,7 +1553,7 @@ class AvatarWallpaperService : WallpaperService() {
 
             val density = resources.displayMetrics.density
             val isLandscape = width > height
-            val overlayCenterOffsetY = (if (isLandscape) 38f else 15f) * density
+            val overlayCenterOffsetY = (if (isLandscape) 38f else 0f) * density
             val cubeBaseX = width / 2f
             val cubeBaseY = height / 2f - overlayCenterOffsetY
 

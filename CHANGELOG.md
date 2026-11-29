@@ -28,6 +28,7 @@
 - **Inline Notification QR Cards:** Notification shade renders `data:image/` QR payloads with quiet-zone padding via `BigPictureStyle`.
 - **Unified Corner HUD & Non-Verbal Barks:** Deprecated legacy Android toasts across 15 files in favor of `GhostHudDispatcher` (with TalkBack accessibility announcements), plus debounced `👋` unlock and `👁️` screen-capture barks.
 - **Project Freelancer Settings Hierarchy:** Reorganized into Greek fragments (`Α·Ω · Inference Engine` → `Ξ·Ι · Live Wallpapers & Visualisers` → `Δ · Summon & Gesture Controls` → `Θ · Voice & Speech` → `Γ · Cloud Reasoning & Search Grounding` → `Ε · Autonomous Diary & Memory` → `Σ · Operator Pass/Guardian`).
+- **Solved Alignment:** Removed the legacy `15dp` upward vertical offset from `OverlayManager` and all 4 live wallpapers in `AvatarWallpaperService` so the input pill and wallpapers lock dead-on true physical screen center.
 
 ### 🛡️ Security, Robustness & Telemetry
 - **SHA-256 Tamper-Sealed `identity.md`:** Portable `Documents/GHOST/identity.md` hash-chained into Room `agent_state` with private `.bak` rollback and startup integrity verification.

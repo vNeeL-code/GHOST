@@ -151,7 +151,7 @@ class OverlayManager(private val context: Context) {
                 height = dpToPx(520)
                 gravity = Gravity.TOP or Gravity.CENTER_HORIZONTAL
                 val windowHeight = dpToPx(520)
-                y = (screenHeight - windowHeight) / 2 - dpToPx(15) + dpToPx(userVerticalOffsetDp)
+                y = (screenHeight - windowHeight) / 2 + dpToPx(userVerticalOffsetDp)
             }
         }
 
