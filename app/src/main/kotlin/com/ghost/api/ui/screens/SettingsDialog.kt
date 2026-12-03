@@ -1152,6 +1152,22 @@ fun SettingsDialog(
                         }
                         if (isSectionExpanded("Live Wallpapers & Visualisers")) {
                         item {
+                            SettingsActionCard(
+                                title = "Geometric AOD (Lanyard Auto-Flip)",
+                                subtitle = "Pitch-black OLED clock + 4 static wallpaper logos · auto-flips 180° upside-down",
+                                onClick = {
+                                    try {
+                                        val intent = android.content.Intent(context, com.ghost.api.ui.GhostAodActivity::class.java).apply {
+                                            addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                        }
+                                        context.startActivity(intent)
+                                    } catch (e: Exception) {
+                                        com.ghost.api.ui.GhostHudDispatcher.show(context, "Could not launch AOD: ${e.message}")
+                                    }
+                                }
+                            )
+                        }
+                        item {
                             Column {
                                 Text(
                                     text = "Live Wallpapers",

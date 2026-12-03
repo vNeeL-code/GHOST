@@ -243,8 +243,20 @@
             <intent-filter>
                 <action android:name="com.ghost.api.ACTION_COPY" />
                 <action android:name="com.ghost.api.ACTION_TTS_REPLAY" />
+                <action android:name="com.ghost.api.ACTION_REMOTE_REPLY" />
             </intent-filter>
         </receiver>
+
+        <!-- Minimalist OLED Geometric Always-On Display (Belt-Lanyard Auto-Flip) -->
+        <activity
+            android:name=".ui.GhostAodActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:showWhenLocked="true"
+            android:turnScreenOn="true"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen" />
 
         <!-- Hardware UI Toggle Receiver -->
         <receiver android:name=".hardware.HardwareToggleReceiver"

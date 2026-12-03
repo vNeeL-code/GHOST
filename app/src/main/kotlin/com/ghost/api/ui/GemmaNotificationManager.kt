@@ -20,6 +20,11 @@ import timber.log.Timber
  */
 class GemmaNotificationManager(private val context: Context) {
 
+    companion object {
+        const val ACTION_REMOTE_REPLY = "com.ghost.api.ACTION_REMOTE_REPLY"
+        const val KEY_TEXT_REPLY = "ghost_remote_reply_text"
+    }
+
     private val notificationManager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
     
     private val STATUS_CHANNEL_ID = "ghost_status_v1"
@@ -125,12 +130,36 @@ class GemmaNotificationManager(private val context: Context) {
         val notifTitle = "✧ $cleanDeviceName:"
 
         val rawBitmap = cardBitmap ?: decodeInlineDataImage(webviewUrl)
+        val remoteInput = androidx.core.app.RemoteInput.Builder(KEY_TEXT_REPLY)
+            .setLabel("Talk to ✧ $cleanDeviceName...")
+            .build()
+        val replyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = ACTION_REMOTE_REPLY
+        }
+        val replyPendingIntent = PendingIntent.getBroadcast(
+            context,
+            201,
+            replyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        )
+        val replyAction = NotificationCompat.Action.Builder(
+            android.R.drawable.ic_btn_speak_now,
+            "Reply",
+            replyPendingIntent
+        )
+            .addRemoteInput(remoteInput)
+            .setSemanticAction(NotificationCompat.Action.SEMANTIC_ACTION_REPLY)
+            .setShowsUserInterface(false)
+            .build()
+
         val builder = NotificationCompat.Builder(context, CONVO_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.stat_notify_chat)
             .setContentTitle(notifTitle)
             .setContentText(shortResponse)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
+            .addAction(replyAction)
+            .extend(NotificationCompat.WearableExtender().addAction(replyAction))
             .setContentIntent(PendingIntent.getActivity(
                 context, 0,
                 Intent(context, com.ghost.api.MainActivity::class.java),

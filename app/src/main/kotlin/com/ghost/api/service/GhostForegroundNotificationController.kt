@@ -255,6 +255,26 @@ class GhostForegroundNotificationController(
             builder.addAction(action)
         }
 
+        // Universal Smartwatch Direct Reply (RemoteInput) on persistent status card so user can talk anytime
+        val replyRemoteInput = android.app.RemoteInput.Builder("ghost_remote_reply_text")
+            .setLabel("Talk to GHOST...")
+            .build()
+        val replyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
+            action = "com.ghost.api.ACTION_REMOTE_REPLY"
+        }
+        val replyPending = PendingIntent.getBroadcast(
+            context,
+            202,
+            replyIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        )
+        val replyIcon = Icon.createWithResource(context, android.R.drawable.ic_btn_speak_now)
+        val replyAction = Notification.Action.Builder(replyIcon, "Talk", replyPending)
+            .addRemoteInput(replyRemoteInput)
+            .setSemanticAction(Notification.Action.SEMANTIC_ACTION_REPLY)
+            .build()
+        builder.addAction(replyAction)
+
         return builder.build()
     }
 

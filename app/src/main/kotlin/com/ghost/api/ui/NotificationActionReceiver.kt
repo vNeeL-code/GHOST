@@ -17,6 +17,25 @@ class NotificationActionReceiver : BroadcastReceiver() {
         intent ?: return
 
         when (intent.action) {
+            "com.ghost.api.ACTION_REMOTE_REPLY" -> {
+                val results = androidx.core.app.RemoteInput.getResultsFromIntent(intent)
+                val replyText = results?.getCharSequence("ghost_remote_reply_text")?.toString()?.trim()
+                if (!replyText.isNullOrBlank()) {
+                    Timber.i("Watch/Notification Direct Reply received: '${replyText.take(60)}'")
+                    try {
+                        GemmaNotificationManager(context).showThinking("Watch: ${replyText.take(40)}")
+                    } catch (_: Exception) {}
+                    val serviceIntent = Intent(context, GemmaService::class.java).apply {
+                        action = "com.ghost.api.ACTION_REMOTE_REPLY"
+                        putExtra("text", replyText)
+                    }
+                    try {
+                        context.startService(serviceIntent)
+                    } catch (e: Exception) {
+                        Timber.e(e, "Failed to forward direct reply to GemmaService")
+                    }
+                }
+            }
             "com.ghost.api.ACTION_COPY" -> {
                 val text = intent.getStringExtra("text") ?: return
                 ClipboardUtils.copyToClipboard(context, text)

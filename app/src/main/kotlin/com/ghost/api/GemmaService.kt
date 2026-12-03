@@ -236,6 +236,18 @@ class GemmaService : Service(), AgentPlatformCallbacks {
                     }
                 }
             }
+            "com.ghost.api.ACTION_REMOTE_REPLY" -> {
+                val replyText = intent.getStringExtra("text")?.trim()
+                if (!replyText.isNullOrBlank()) {
+                    Timber.i("GemmaService: Processing Smartwatch/Notification direct reply: '${replyText.take(60)}'")
+                    scope.launch {
+                        processQuery(
+                            userPrompt = replyText,
+                            inputSource = com.ghost.api.logic.InputSource.USER_VOICE
+                        )
+                    }
+                }
+            }
             "com.ghost.api.ACTION_TTS_SPEAK" -> {
                 val text = intent.getStringExtra("text")
                 if (!text.isNullOrEmpty() && ::ttsManager.isInitialized) {
