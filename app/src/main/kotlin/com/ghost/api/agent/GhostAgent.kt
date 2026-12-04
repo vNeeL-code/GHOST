@@ -754,7 +754,8 @@ class GhostAgent(
                 rawResponse.contains("open_app(") || rawResponse.contains("open_app{") ||
                 rawResponse.contains("toggle_torch(") || rawResponse.contains("toggle_torch{") ||
                 rawResponse.contains("media(") || rawResponse.contains("media{") ||
-                rawResponse.contains("flashlight(") || rawResponse.contains("flashlight{")
+                rawResponse.contains("flashlight(") || rawResponse.contains("flashlight{") ||
+                rawResponse.contains("search(") || rawResponse.contains("search{")
             if (hasToolCallText) {
                 val recovered = tryExecuteFallbackTool(rawResponse)
                 if (recovered != null) {
@@ -1486,8 +1487,8 @@ class GhostAgent(
                 val query = rawBody.removePrefix("{").removeSuffix("}")
                     .replace(Regex("""^"query"\s*[:=]\s*"""), "")
                     .replace(Regex("""^query\s*[:=]\s*"""), "")
-                    .trim().removeSurrounding("\"")
-                mcpTool.execute_action("search", "{\"query\":\"$query\"}")
+                    .trim().removeSurrounding("\"").removeSurrounding("'")
+                mcpTool.execute_action("search", JSONObject().put("query", query).toString())
             }
             "consult_peer", "consultpeer" -> {
                 mcpTool.execute_action("consult_peer", argsBody)
