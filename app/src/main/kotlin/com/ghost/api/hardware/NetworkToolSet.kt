@@ -73,7 +73,17 @@ class NetworkToolSet(private val context: Context) : ToolSet {
                 }
             }
 
-            // Fallback to DuckDuckGo Lite if Gemini search grounding is inactive or failed
+            // For news/headline queries, fetch dated article headlines via Google News RSS (zero API key)
+            if (searchResult.isNullOrBlank() && isNewsQuery(cleanQuery)) {
+                searchResult = try {
+                    fetchGoogleNewsRss(cleanQuery, maxResults.coerceIn(3, 5))
+                } catch (e: Exception) {
+                    Timber.w("Google News RSS failed, falling back to DuckDuckGo: ${e.message}")
+                    null
+                }
+            }
+
+            // Fallback to DuckDuckGo Lite if Gemini search grounding / RSS is inactive or failed
             if (searchResult.isNullOrBlank()) {
                 searchResult = try { 
                     fetchDuckDuckGoLite(cleanQuery, maxResults.coerceIn(1, 4)) 
@@ -92,6 +102,66 @@ class NetworkToolSet(private val context: Context) : ToolSet {
             mapOf("result" to "error", "message" to "No search results found for '$cleanQuery'.")
         } finally {
             com.ghost.api.GemmaService.instance?.showWorkSignal("SYNTHESIZING")
+        }
+    }
+
+    private fun isNewsQuery(query: String): Boolean {
+        return Regex("""\b(news|headlines?|breaking|world events?|current events?|latest|today'?s)\b""", RegexOption.IGNORE_CASE)
+            .containsMatchIn(query)
+    }
+
+    private fun fetchGoogleNewsRss(query: String, maxResults: Int): String? {
+        var conn: HttpURLConnection? = null
+        return try {
+            val encoded = URLEncoder.encode(query, "UTF-8")
+            val url = URL("https://news.google.com/rss/search?q=$encoded&hl=en-US&gl=US&ceid=US:en")
+            conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "GET"
+                setRequestProperty("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64)")
+                connectTimeout = 3000
+                readTimeout = 3000
+            }
+            if (conn.responseCode != 200) return null
+            val xml = conn.inputStream.bufferedReader().use { it.readText() }
+            val itemRegex = Regex("""<item>([\s\S]*?)</item>""")
+            val titleRegex = Regex("""<title>(?:<!\[CDATA\[)?([\s\S]*?)(?:\]\]>)?</title>""")
+            val pubDateRegex = Regex("""<pubDate>([\s\S]*?)</pubDate>""")
+            val sourceRegex = Regex("""<source[^>]*>([\s\S]*?)</source>""")
+
+            val items = itemRegex.findAll(xml).take(maxResults).toList()
+            if (items.isEmpty()) return null
+
+            val sb = StringBuilder("LATEST NEWS HEADLINES for '$query':\n\n")
+            items.forEachIndexed { idx, match ->
+                val block = match.groupValues[1]
+                val rawTitle = titleRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                val rawSource = sourceRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                val rawDate = pubDateRegex.find(block)?.groupValues?.get(1)?.trim().orEmpty()
+                // Strip trailing " - Source" from Google News title if source tag is already present
+                val cleanTitle = sanitizeToolString(
+                    if (rawSource.isNotBlank() && rawTitle.endsWith(" - $rawSource")) {
+                        rawTitle.removeSuffix(" - $rawSource")
+                    } else rawTitle,
+                    140
+                )
+                val shortDate = rawDate.substringBeforeLast(" GMT").substringBeforeLast(" +").trim()
+                val meta = listOfNotNull(
+                    rawSource.takeIf { it.isNotBlank() },
+                    shortDate.takeIf { it.isNotBlank() }
+                ).joinToString(" · ")
+                if (cleanTitle.isNotBlank()) {
+                    sb.append("${idx + 1}. $cleanTitle")
+                    if (meta.isNotBlank()) sb.append(" ($meta)")
+                    sb.append("\n")
+                }
+            }
+            sb.append("\nSummarize these headlines concisely for the operator.")
+            sanitizeToolString(sb.toString(), 1400)
+        } catch (e: Exception) {
+            Timber.w("Google News RSS error: ${e.message}")
+            null
+        } finally {
+            conn?.disconnect()
         }
     }
 

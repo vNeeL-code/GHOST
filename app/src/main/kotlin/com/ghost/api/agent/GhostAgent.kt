@@ -942,14 +942,17 @@ class GhostAgent(
             }
 
             // 5C. Tool Continuation Pass:
-            // When LiteRT-LM executes an information-gathering tool (like consult_peer, search, recall, etc.),
-            // or when a tool was executed and the model only emitted a stub or pre-tool stalling sentence,
-            // feed the retrieved knowledge back to Gemma so she reads it and answers in her own voice!
+            // Only run when a tool executed AND Gemma has NOT already synthesized a real answer
+            // (e.g., fallback/safety-net tool execution returning "", or LiteRT-LM stopping on a short stub).
+            // Never double-run when LiteRT-LM already returned a complete synthesized reply.
             val isKnowledgeRetrievalTool = lastExecutedToolName?.lowercase(Locale.ROOT) in setOf(
                 "consult_peer", "consultpeer", "search", "web_search", "fetch_webpage",
                 "recall", "read_diary", "read_calendar"
             )
-            if (toolExecutedInCurrentTurn && (isKnowledgeRetrievalTool || cleanResponse.length < 25 || cleanResponse == "I'")) {
+            val needsToolContinuation = cleanResponse.length < 25 ||
+                cleanResponse == "I'" ||
+                isToolInvocation(cleanResponse)
+            if (toolExecutedInCurrentTurn && needsToolContinuation) {
                 Timber.i("GhostAgent: Tool was executed ($lastExecutedToolName, knowledge=$isKnowledgeRetrievalTool). Running continuation decode pass...")
                 // Finalize any non-stub commentary from the prior ReAct step as its own bubble
                 // so the continuation streams as a separate async-chat message right below it.
