@@ -155,7 +155,6 @@ class NetworkToolSet(private val context: Context) : ToolSet {
                     sb.append("\n")
                 }
             }
-            sb.append("\nSummarize these headlines concisely for the operator.")
             sanitizeToolString(sb.toString(), 1400)
         } catch (e: Exception) {
             Timber.w("Google News RSS error: ${e.message}")
@@ -197,7 +196,6 @@ class NetworkToolSet(private val context: Context) : ToolSet {
                 val cleanUrl = sanitizeToolString(result.url, 120)
                 sb.append("${index + 1}. $title\n   $snippet\n   URL: $cleanUrl\n\n")
             }
-            sb.append("---\nSynthesize these results to answer.")
             return sanitizeToolString(sb.toString(), 1400)
         } catch (e: Exception) {
             Timber.w("DuckDuckGo search connection timed out or failed: ${e.message}")

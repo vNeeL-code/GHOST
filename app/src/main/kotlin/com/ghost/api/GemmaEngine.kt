@@ -62,11 +62,11 @@ class GemmaEngine(private val context: Context) : LlmBackend {
         }
     }
     
-    // Sampler config for inference - single-variable A/B arm (topK=64 with stable 0.65/0.90)
+    // Sampler config for inference - balanced 4-bit E4B tuning (temp=0.75, topP=0.90, topK=50)
     private var samplerConfig: SamplerConfig = SamplerConfig(
-        topK = 64,
+        topK = 50,
         topP = 0.90,
-        temperature = 0.65
+        temperature = 0.75
     )
 
     override var activeBackend: String? = null
