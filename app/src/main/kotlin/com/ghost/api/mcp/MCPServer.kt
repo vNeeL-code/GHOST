@@ -158,14 +158,14 @@ class MCPServer(
         "search_wiki"     to ToolDefinition("search_wiki", "Search GHOST local offline wiki & static cartridges in Documents/GHOST/wiki/", mapOf(
             "query" to ParameterSpec("string", "Question, topic, or keywords to look up in local wiki")
         )),
-        // AI Phonebook (Extend Your Mind)
-        "consult_peer"    to ToolDefinition("consult_peer", "Consult a peer AI from Gemma's phonebook", mapOf(
-            "peer"   to ParameterSpec("string", "Peer name or callsign: Claude, DeepSeek, Gemini, Grok, Perplexity, Kimi, Qwen, Mistral, Copilot, ChatGPT, Meta, GLM"),
-            "prompt" to ParameterSpec("string", "Question or task to consult them on")
+        // AI Phonebook (Headless Gemini API + Installed Peer App Handoff)
+        "consult_peer"    to ToolDefinition("consult_peer", "Consult an available peer AI (headless API for Gemini when configured, or clipboard + app handoff for installed peer apps)", mapOf(
+            "peer"   to ParameterSpec("string", "Peer name from available Peers (e.g. Gemini, Claude, ChatGPT, DeepSeek, Grok, Perplexity, Kimi, Qwen, Mistral, Copilot)"),
+            "prompt" to ParameterSpec("string", "Question or task to send to the peer")
         )),
         "consultpeer"     to ToolDefinition("consultpeer", "Alias for consult_peer", mapOf(
-            "peer"   to ParameterSpec("string", "Peer name or callsign"),
-            "prompt" to ParameterSpec("string", "Question or task to consult them on")
+            "peer"   to ParameterSpec("string", "Peer name from available Peers"),
+            "prompt" to ParameterSpec("string", "Question or task to send to the peer")
         )),
 
         // Skills

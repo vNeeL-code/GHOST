@@ -15,6 +15,19 @@ enum class PeerAuthType {
     APP_HANDOFF
 }
 
+enum class PeerDeliveryMode {
+    HEADLESS_API,
+    APP_HANDOFF,
+    BROWSER_FALLBACK,
+    ERROR
+}
+
+data class PeerQueryResult(
+    val success: Boolean,
+    val mode: PeerDeliveryMode,
+    val message: String
+)
+
 /**
  * Contact card for a frontier AI peer in Gemma's AI Phonebook.
  */
@@ -70,6 +83,16 @@ object AiPhonebook {
             appPackageName = "com.anthropic.claude",
             aliases = listOf("claude", "anthropic", "sonnet", "opus"),
             loginUrl = "https://claude.ai",
+            authType = PeerAuthType.APP_HANDOFF
+        ),
+        PeerContact(
+            callsign = "✳️ ChatGPT",
+            name = "ChatGPT",
+            organization = "OpenAI",
+            specialty = "General-purpose reasoning, voice mode, canvas editing, web research",
+            appPackageName = "com.openai.chatgpt",
+            aliases = listOf("chatgpt", "openai", "gpt"),
+            loginUrl = "https://chatgpt.com",
             authType = PeerAuthType.APP_HANDOFF
         ),
         PeerContact(
@@ -174,6 +197,58 @@ object AiPhonebook {
         }
     }
 
+    fun hasGeminiApiKey(context: Context): Boolean {
+        return try {
+            !HFTokenManager(context).getGeminiKey().isNullOrBlank()
+        } catch (_: Exception) {
+            false
+        }
+    }
+
+    /**
+     * Returns peers that are actually reachable on this device:
+     * Gemini first if a headless API key is configured or the Gemini app is installed,
+     * followed by any other peer AI apps installed on the device.
+     */
+    fun getAvailablePeers(context: Context): List<PeerContact> {
+        val geminiHeadless = hasGeminiApiKey(context)
+        return CONTACTS.filter { contact ->
+            (contact.authType == PeerAuthType.GEMINI_DIRECT && geminiHeadless) ||
+                isAppInstalled(context, contact)
+        }
+    }
+
+    /**
+     * Builds a concise single-line peer manifest for Gemma's system prompt so she knows
+     * which peers are actually available and whether each one is a headless API or an app handoff.
+     */
+    fun buildAvailablePeersSummary(context: Context): String {
+        val geminiHeadless = hasGeminiApiKey(context)
+        val headlessParts = mutableListOf<String>()
+        val handoffParts = mutableListOf<String>()
+
+        for (contact in CONTACTS) {
+            if (contact.authType == PeerAuthType.GEMINI_DIRECT && geminiHeadless) {
+                headlessParts.add("${contact.callsign} (headless API)")
+            } else if (isAppInstalled(context, contact)) {
+                handoffParts.add(contact.callsign)
+            }
+        }
+
+        val sections = mutableListOf<String>()
+        if (headlessParts.isNotEmpty()) {
+            sections.add(headlessParts.joinToString(", "))
+        }
+        if (handoffParts.isNotEmpty()) {
+            sections.add("App handoff (clipboard + open app): ${handoffParts.joinToString(", ")}")
+        }
+        return if (sections.isNotEmpty()) {
+            sections.joinToString(" | ")
+        } else {
+            "None configured (no Gemini API key or peer AI apps installed)"
+        }
+    }
+
     fun formatMessengerProbe(
         context: Context,
         contact: PeerContact,
@@ -220,11 +295,11 @@ object AiPhonebook {
         contact: PeerContact,
         userPrompt: String,
         recentHistory: List<com.ghost.api.agent.AgentMessage> = emptyList()
-    ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
+    ): PeerQueryResult = withContext(Dispatchers.IO) {
         val tokenManager = HFTokenManager(context)
         val sessionManager = WebSessionManager.getInstance(context)
 
-        // 1. Direct Pipe: Google Gemini ("Mum") via AI Studio API
+        // 1. Direct Pipe: Google Gemini via AI Studio API (headless)
         if (contact.authType == PeerAuthType.GEMINI_DIRECT || contact.name.equals("Gemini", ignoreCase = true)) {
             val geminiKey = tokenManager.getGeminiKey()
             if (!geminiKey.isNullOrBlank()) {
@@ -241,10 +316,18 @@ object AiPhonebook {
                         .replace(Regex("""^\[?✦?\s*Gemini\]?:?\s*""", RegexOption.IGNORE_CASE), "")
                         .replace(Regex("""\n\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$"""), "")
                         .trim()
-                    Pair(true, "Knowledge briefing from ${contact.callsign}:\n$cleanBriefing")
+                    PeerQueryResult(
+                        success = true,
+                        mode = PeerDeliveryMode.HEADLESS_API,
+                        message = "Knowledge briefing from ${contact.callsign}:\n$cleanBriefing"
+                    )
                 } else {
                     Timber.w("Gemini direct query failed: $reply")
-                    Pair(false, "Could not reach ${contact.callsign} API right now ($reply).")
+                    PeerQueryResult(
+                        success = false,
+                        mode = PeerDeliveryMode.ERROR,
+                        message = "Could not reach ${contact.callsign} API right now ($reply)."
+                    )
                 }
             }
         }
@@ -280,18 +363,30 @@ object AiPhonebook {
 
                     context.startActivity(targetIntent)
                     Timber.i("Handed off prompt to ${contact.callsign} ($targetPackage)")
-                    Pair(true, "Prompt copied to clipboard and handed off to ${contact.callsign}.")
+                    PeerQueryResult(
+                        success = true,
+                        mode = PeerDeliveryMode.APP_HANDOFF,
+                        message = "Prompt copied to clipboard and handed off to ${contact.callsign}."
+                    )
                 } else {
                     val browserIntent = Intent(Intent.ACTION_VIEW, Uri.parse(contact.loginUrl)).apply {
                         addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                     }
                     context.startActivity(browserIntent)
                     Timber.i("${contact.name} app not installed; opened ${contact.loginUrl} in browser")
-                    Pair(true, "${contact.name} app is not installed. Prompt copied to clipboard and opened ${contact.name} in browser.")
+                    PeerQueryResult(
+                        success = true,
+                        mode = PeerDeliveryMode.BROWSER_FALLBACK,
+                        message = "${contact.name} app is not installed. Prompt copied to clipboard and opened ${contact.name} in browser."
+                    )
                 }
             } catch (e: Exception) {
                 Timber.e(e, "Failed to hand off to ${contact.callsign}")
-                Pair(false, "Could not open ${contact.callsign}: ${e.message}")
+                PeerQueryResult(
+                    success = false,
+                    mode = PeerDeliveryMode.ERROR,
+                    message = "Could not open ${contact.callsign}: ${e.message}"
+                )
             }
         }
     }

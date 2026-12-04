@@ -1696,17 +1696,28 @@ fun InputBar(
         } else null
     }
 
-    val matchingPeers = remember(atQuery) {
+    val matchingPeers = remember(atQuery, context) {
         if (atQuery == null) {
             emptyList()
-        } else if (atQuery.isBlank()) {
-            com.ghost.api.logic.AiPhonebook.CONTACTS
         } else {
-            val q = atQuery.lowercase(Locale.ROOT)
-            com.ghost.api.logic.AiPhonebook.CONTACTS.filter { peer ->
-                peer.name.lowercase(Locale.ROOT).contains(q) ||
-                peer.aliases.any { it.lowercase(Locale.ROOT).contains(q) } ||
-                peer.callsign.lowercase(Locale.ROOT).contains(q)
+            val available = com.ghost.api.logic.AiPhonebook.getAvailablePeers(context)
+            val gemini = com.ghost.api.logic.AiPhonebook.CONTACTS.firstOrNull {
+                it.authType == com.ghost.api.logic.PeerAuthType.GEMINI_DIRECT
+            }
+            val orderedPeers = if (gemini != null && available.none { it.name == gemini.name }) {
+                listOf(gemini) + available
+            } else {
+                available
+            }
+            if (atQuery.isBlank()) {
+                orderedPeers
+            } else {
+                val q = atQuery.lowercase(Locale.ROOT)
+                orderedPeers.filter { peer ->
+                    peer.name.lowercase(Locale.ROOT).contains(q) ||
+                    peer.aliases.any { it.lowercase(Locale.ROOT).contains(q) } ||
+                    peer.callsign.lowercase(Locale.ROOT).contains(q)
+                }
             }
         }
     }

@@ -87,9 +87,9 @@ class GhostMcpTool(
         return executeMcpAction("search", JSONObject().put("query", query).toString())
     }
 
-    @Tool(description = "Consults a peer AI model (e.g. 'gemini', 'claude', 'deepseek', 'chatgpt', 'grok', 'perplexity', 'qwen', 'kimi') for a second opinion, deep reasoning, or external consultation.")
+    @Tool(description = "Consults an available peer AI from the Peers list. Runs a headless API briefing for Gemini (when API key is configured), or copies the prompt to clipboard and opens the installed peer app (no reply returned). ONLY call when explicitly asked.")
     fun consult_peer(
-        @ToolParam(description = "Peer AI name (e.g. 'gemini', 'claude', 'deepseek', 'chatgpt', 'grok')") peer: String,
+        @ToolParam(description = "Peer AI name from the available Peers list (e.g. 'gemini' or an installed peer app)") peer: String,
         @ToolParam(description = "Question or prompt to send to the peer AI") prompt: String
     ): Map<String, String> {
         Timber.i("GhostMcpTool: consult_peer invoked with peer='$peer', prompt='$prompt'")

@@ -1801,6 +1801,9 @@ class GhostAgent(
         // 4. Strip any standalone opening or closing context/telemetry/perception tags
         text = text.replace(Regex("""\[/?(?:Context|Live Sensory Grounding|Sensory Grounding|Telemetry|Perception|Intent Hints|Internal hardware perception|Internal perception)(?::[^\]]*)?\]\s*""", RegexOption.IGNORE_CASE), "")
 
+        // 4b. Strip raw LiteRT tool-response echoes (e.g. "response:peer{...}") if leaked into reply text
+        text = text.replace(Regex("""^response:[a-zA-Z0-9_]+\{[^}]*\}\s*""", RegexOption.IGNORE_CASE), "")
+
         // 5. Clean callsign prefix and echoed prompt header if model emitted it
         // Only strip explicit callsign/timestamp headers; never strip expressive Unicode emojis or body text.
         val assistantCallSign = getAssistantCallSign()

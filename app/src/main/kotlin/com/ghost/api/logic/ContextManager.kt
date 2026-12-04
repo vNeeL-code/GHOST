@@ -61,7 +61,8 @@ class ContextManager(
                 else -> "Gemma 4 E2B (Compact Core, $formattedTokens tokens)"
             }
             val sidecarLabel = EmbeddingSidecar.activeSidecarLabel()
-            "Device: ✧ $deviceName ($marketingName, $chipsetName, ${totalRamGb}GB RAM, ${totalStorageGb}GB storage, Android ${android.os.Build.VERSION.RELEASE})\nModel Core: $coreDescription\nMemory Sidecar: $sidecarLabel\nRuntime: GHOST On-Device Agentic Harness\nSensors: Battery (Level, Drain, Thermals), System (RAM, Storage, Uptime), Environment (Light, Pressure, Ambient), Network & Radio (WiFi, Cell, Bluetooth), Notifications (Status Bar Alerts), Motion (Orientation, Movement), Audio/Media Session, Geolocation"
+            val peersSummary = AiPhonebook.buildAvailablePeersSummary(context)
+            "Device: ✧ $deviceName ($marketingName, $chipsetName, ${totalRamGb}GB RAM, ${totalStorageGb}GB storage, Android ${android.os.Build.VERSION.RELEASE})\nModel Core: $coreDescription\nMemory Sidecar: $sidecarLabel\nPeers: $peersSummary\nRuntime: GHOST On-Device Agentic Harness\nSensors: Battery (Level, Drain, Thermals), System (RAM, Storage, Uptime), Environment (Light, Pressure, Ambient), Network & Radio (WiFi, Cell, Bluetooth), Notifications (Status Bar Alerts), Motion (Orientation, Movement), Audio/Media Session, Geolocation"
         } catch (e: Exception) {
             "Device: Android Smartphone\nRuntime: GHOST On-Device Agentic Harness\nSensors: Battery, System, Environment, Network, Notifications, Motion, Media, Location"
         }
@@ -189,7 +190,7 @@ You have direct tool access to control hardware, apps, peer models, and schedule
 - Alarms: `set_alarm(hour, minute)` (Hour must strictly be in 24-hour format 0-23, e.g. `set_alarm(20, 0)` for 8 PM, `set_alarm(7, 30)` for 7:30 AM). Execute immediately.
 - Flashlight / Torch: `toggle_torch(true)` for ON, `toggle_torch(false)` for OFF.
 - Web Search: Invoke `search("query")` silently when needing fresh facts, news, weather, or real-time info.
-- Consult Peer AI: Invoke `consult_peer(peer="gemini", prompt="...")` (or `claude`, `deepseek`, `chatgpt`, `grok`, `perplexity`, `qwen`, `kimi`) when asked to consult another AI, ask a peer model, or get an external second opinion.
+- Consult Peer AI: Invoke `consult_peer(peer="...", prompt="...")` ONLY when asked to consult another AI, using peers listed under `Peers:`. Gemini with an API key runs headlessly and returns a live briefing; other peer apps are clipboard + app handoffs (they open the app and return no reply—never invent one).
 - System & Routine Commands: Invoke `execute_command("command", "args")` for device controls and task scheduling:
   - Audio / Media / Status / Timer: `execute_command("volume", "stream=media level=50")`, `execute_command("music", "action=next")`, `execute_command("status", "")`, `execute_command("timer", "seconds=300")`
   - Schedule / Inspect / Cancel Tasks & Cron Jobs: `execute_command("schedule_task", "delayMinutes=60 intervalMinutes=720 title=Audit prompt=...")`, `execute_command("list_tasks", "")`, `execute_command("cancel_task", "target=all")`

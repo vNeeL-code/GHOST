@@ -240,7 +240,7 @@ fun SettingsDialog(
             onDismissRequest = { showPassiveCuesSubmenu = false },
             title = {
                 Text(
-                    text = "✧ Barks & Voice Cues",
+                    text = "✧ GPP Voice Cues",
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF8BB4F6),
                     fontSize = 17.sp
@@ -1523,7 +1523,7 @@ fun SettingsDialog(
                                 ) {
                                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                         Text(
-                                            text = "Barks & Voice Cues",
+                                            text = "GPP Voice Cues",
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = Color.White
@@ -1540,7 +1540,7 @@ fun SettingsDialog(
                                         onCheckedChange = { checked ->
                                             passiveTtsEnabled = checked
                                             prefs.edit().putBoolean(Constants.PREF_PASSIVE_TTS, checked).apply()
-                                            com.ghost.api.ui.GhostHudDispatcher.show(context, if (checked) "Barks & voice cues enabled" else "Barks & voice cues disabled")
+                                            com.ghost.api.ui.GhostHudDispatcher.show(context, if (checked) "GPP voice cues enabled" else "GPP voice cues disabled")
                                         },
                                         colors = SwitchDefaults.colors(
                                             checkedThumbColor = Color(0xFF8BB4F6),
