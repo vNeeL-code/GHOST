@@ -127,8 +127,8 @@ GHOST dynamically inspects your physical device RAM on first launch, automatical
 | **Echo (Spine)** | $< 5.5\text{ GB}$ | **Zero-LLM + Gecko-110M / Hash-256** | **Sub-ms Reflex** | $\approx 0 - 126\text{ MB}$ | 4GB budget phones, older hardware, or RAM-Valve standby. Reflexes, offline QR & semantic routing with zero LLM load. |
 | **8GB Compact** | $5.5 - 10.5\text{ GB}$ | **Gemma 4 E2B** | **5,120 tokens** | $\approx 1.72\text{ GB}$ | Galaxy S21 / Pixel 8 / Standard 8GB phones. Immune to Android Low Memory Killer (LMK). |
 | **12GB Frontier** | $10.5 - 14.5\text{ GB}$ | **Gemma 4 E4B** | **6,144 tokens (6k)** | $\approx 3.90\text{ GB}$ | REDMAGIC 10 Air / Galaxy S24 Ultra 12GB. MTP speculative decoding enabled with rock-solid stability. |
-| **16GB Ultra** | $14.5 - 20.0\text{ GB}$ | **Gemma 4 E4B** | **8,192 tokens (8k)** | $\approx 5.10\text{ GB}$ | REDMAGIC 9/10 Pro 16GB / OnePlus 12/13. 8k default context window (configurable up to 32k). |
-| **24GB Extreme** | $\ge 20.0\text{ GB}$ | **Gemma 4 E4B** | **10,240 tokens (10k)**| $\approx 6.40\text{ GB}$ | REDMAGIC 24GB / OnePlus 24GB variants. 10k default context window (configurable up to 32k). |
+| **16GB Ultra** | $14.5 - 20.0\text{ GB}$ | **Gemma 4 E4B** | **8,192 tokens (8k)** | $\approx 5.10\text{ GB}$ | REDMAGIC 9/10 Pro 16GB / OnePlus 12/13. 8k default KV budget (configurable up to 32k in GHOST; 128k native model window). |
+| **24GB Extreme** | $\ge 20.0\text{ GB}$ | **Gemma 4 E4B** | **10,240 tokens (10k)**| $\approx 6.40\text{ GB}$ | REDMAGIC 24GB / OnePlus 24GB variants. 10k default KV budget (configurable up to 32k in GHOST; 128k native model window). |
 
 *Zero manual toggling required:* GHOST automatically detects your memory tier, locks the optimal configuration, and adjusts compaction thresholds dynamically.
 

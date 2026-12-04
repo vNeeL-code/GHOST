@@ -62,11 +62,11 @@ class GemmaEngine(private val context: Context) : LlmBackend {
         }
     }
     
-    // Sampler config for inference - tuned for Gemma 4 E2B conversational stability
+    // Sampler config for inference - matches Google's Gemma 4 recommended defaults
     private var samplerConfig: SamplerConfig = SamplerConfig(
-        topK = 40,
-        topP = 0.90,
-        temperature = 0.65
+        topK = 64,
+        topP = 0.95,
+        temperature = 1.0
     )
 
     override var activeBackend: String? = null
@@ -597,7 +597,7 @@ class GemmaEngine(private val context: Context) : LlmBackend {
 
                     val temp = temperature ?: 0.1
                     val config = ConversationConfig(
-                        samplerConfig = SamplerConfig(topK = if (temp < 0.3) 1 else 40, topP = if (temp < 0.3) 0.1 else 0.95, temperature = temp),
+                        samplerConfig = SamplerConfig(topK = if (temp < 0.3) 1 else 64, topP = if (temp < 0.3) 0.1 else 0.95, temperature = temp),
                         systemInstruction = Contents.of(systemPrompt ?: "You are a concise observer.")
                     )
                     val tempConv = eng.createConversation(config)
