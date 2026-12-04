@@ -943,15 +943,22 @@ class GhostAgent(
 
             // 5C. Tool Continuation Pass:
             // Only run when a tool executed AND Gemma has NOT already synthesized a real answer
-            // (e.g., fallback/safety-net tool execution returning "", or LiteRT-LM stopping on a short stub).
+            // (e.g., fallback/safety-net tool execution returning "", a short stub, raw tool text,
+            // or a pre-tool stalling promise like "I'm pulling up the latest news right now").
             // Never double-run when LiteRT-LM already returned a complete synthesized reply.
             val isKnowledgeRetrievalTool = lastExecutedToolName?.lowercase(Locale.ROOT) in setOf(
                 "consult_peer", "consultpeer", "search", "web_search", "fetch_webpage",
                 "recall", "read_diary", "read_calendar"
             )
+            val isStallingPromise = isKnowledgeRetrievalTool && cleanResponse.length < 220 &&
+                Regex(
+                    """\b(pulling up|let me check|i'?ll (?:give|pull|check|grab|look|fetch|find)|i'?m (?:on it|checking|searching|looking up|fetching|grabbing)|searching for|looking up|fetching|one moment|hold on|give me a (?:sec|second|moment))\b""",
+                    RegexOption.IGNORE_CASE
+                ).containsMatchIn(cleanResponse)
             val needsToolContinuation = cleanResponse.length < 25 ||
                 cleanResponse == "I'" ||
-                isToolInvocation(cleanResponse)
+                isToolInvocation(cleanResponse) ||
+                isStallingPromise
             if (toolExecutedInCurrentTurn && needsToolContinuation) {
                 Timber.i("GhostAgent: Tool was executed ($lastExecutedToolName, knowledge=$isKnowledgeRetrievalTool). Running continuation decode pass...")
                 // Finalize any non-stub commentary from the prior ReAct step as its own bubble
@@ -1807,6 +1814,17 @@ class GhostAgent(
 
         // 4b. Strip raw LiteRT tool-response echoes (e.g. "response:peer{...}") if leaked into reply text
         text = text.replace(Regex("""^response:[a-zA-Z0-9_]+\{[^}]*\}\s*""", RegexOption.IGNORE_CASE), "")
+
+        // 4c. Strip bare leading sensor-telemetry lines if Gemma echoed [Context] body without wrapper tags
+        val bareTelemetryLine = Regex("""^(?:Battery:|Thermals:|💡\s*\d|🌐\s*(?:WiFi|Mobile|Offline)|📐\s*(?:flat|upright|tilted|face|portrait|landscape)|⏱️\s*\d|📬\s*Active Notifications:)""")
+        val lines = text.lines()
+        val firstNonTelemetryIdx = lines.indexOfFirst { line ->
+            val trimmed = line.trim()
+            trimmed.isNotEmpty() && !bareTelemetryLine.containsMatchIn(trimmed)
+        }
+        if (firstNonTelemetryIdx > 0) {
+            text = lines.drop(firstNonTelemetryIdx).joinToString("\n")
+        }
 
         // 5. Clean callsign prefix and echoed prompt header if model emitted it
         // Only strip explicit callsign/timestamp headers; never strip expressive Unicode emojis or body text.
