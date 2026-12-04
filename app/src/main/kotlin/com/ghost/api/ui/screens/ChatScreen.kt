@@ -1219,7 +1219,7 @@ fun ReportResponseDialog(
     onSubmitReport: (reason: String, details: String) -> Unit
 ) {
     val reasons = listOf(
-        "Repeated Phrase / Gravity Well",
+        "Repetitive / Stuck in a Loop",
         "Missed or Wrong Tool Call",
         "Too Verbose / Robotic",
         "Inaccurate or Hallucination",
@@ -1371,7 +1371,7 @@ fun ReportResponseDialog(
                         shape = RoundedCornerShape(8.dp)
                     ) {
                         Text(
-                            text = "Save & Target Model",
+                            text = "Submit Feedback",
                             color = Color(0xFF0D1219),
                             fontWeight = FontWeight.Bold,
                             fontSize = 12.sp
@@ -1533,14 +1533,14 @@ fun CompactToolCard(tool: ToolInvocation) {
                 horizontalArrangement = Arrangement.End
             ) {
                 Text(
-                    text = "Copy Payload",
+                    text = "Copy Details",
                     color = Color(0xFF8BB4F6),
                     fontSize = 10.sp,
                     fontWeight = FontWeight.Medium,
                     modifier = Modifier
                         .clickable {
                             clipboardManager.setText(androidx.compose.ui.text.AnnotatedString(tool.params))
-                            com.ghost.api.ui.GhostHudDispatcher.show(context, "Copied payload")
+                            com.ghost.api.ui.GhostHudDispatcher.show(context, "Copied details")
                         }
                         .padding(4.dp)
                 )

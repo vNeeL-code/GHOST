@@ -240,7 +240,7 @@ fun SettingsDialog(
             onDismissRequest = { showPassiveCuesSubmenu = false },
             title = {
                 Text(
-                    text = "✧ Deterministic Barks & Cues",
+                    text = "✧ Barks & Voice Cues",
                     fontWeight = FontWeight.Bold,
                     color = Color(0xFF8BB4F6),
                     fontSize = 17.sp
@@ -253,7 +253,7 @@ fun SettingsDialog(
                         .verticalScroll(rememberScrollState())
                 ) {
                     Text(
-                        text = "Customize spoken personality lines for hardware events and ambient states (GHOST companion reflexes):",
+                        text = "Choose which device events GHOST announces aloud:",
                         fontSize = 12.sp,
                         color = Color(0xCCFFFFFF),
                         lineHeight = 16.sp,
@@ -263,7 +263,7 @@ fun SettingsDialog(
                     SettingsSubmenuToggle(
                         icon = "⚡",
                         title = "Power & Charging",
-                        subtitle = "Charger coupled / decoupled & external feed announcements",
+                        subtitle = "Announce when charger is plugged in or unplugged",
                         checked = barkPower,
                         onCheckedChange = { checked ->
                             barkPower = checked
@@ -275,8 +275,8 @@ fun SettingsDialog(
 
                     SettingsSubmenuToggle(
                         icon = "🔋",
-                        title = "Battery Telemetry",
-                        subtitle = "Alerts at 15%, 10%, 5% critical ('energy low.. consciousness fading... need volts'), and 100% full charge",
+                        title = "Battery Alerts",
+                        subtitle = "Alerts at 15%, 10%, 5% critical, and 100% full charge",
                         checked = barkBattery,
                         onCheckedChange = { checked ->
                             barkBattery = checked
@@ -289,7 +289,7 @@ fun SettingsDialog(
                     SettingsSubmenuToggle(
                         icon = "🌀",
                         title = "Physical Reflexes",
-                        subtitle = "Deliberate shake vertigo ('dizzy gyros'), free-fall drop landings, and collision shocks",
+                        subtitle = "Reactions to shaking, drops, and bumps",
                         checked = barkMotion,
                         onCheckedChange = { checked ->
                             barkMotion = checked
@@ -302,7 +302,7 @@ fun SettingsDialog(
                     SettingsSubmenuToggle(
                         icon = "👁️",
                         title = "Standby & Presence",
-                        subtitle = "Greetings on unlock ('Eyes up', 'I see you') and standby nap cues on screen lock",
+                        subtitle = "Greetings on unlock and standby cues on screen lock",
                         checked = barkPresence,
                         onCheckedChange = { checked ->
                             barkPresence = checked
@@ -315,7 +315,7 @@ fun SettingsDialog(
                     SettingsSubmenuToggle(
                         icon = "🎧",
                         title = "Peripherals & Connectivity",
-                        subtitle = "Bluetooth devices coupling/decoupling and Wi-Fi uplink changes",
+                        subtitle = "Bluetooth connect/disconnect and Wi-Fi changes",
                         checked = barkPeripherals,
                         onCheckedChange = { checked ->
                             barkPeripherals = checked
@@ -328,7 +328,7 @@ fun SettingsDialog(
                     SettingsSubmenuToggle(
                         icon = "🌡️",
                         title = "Hardware Health",
-                        subtitle = "Thermal throttling warnings and low flash storage capacity alerts",
+                        subtitle = "Overheating warnings and low storage alerts",
                         checked = barkThermal,
                         onCheckedChange = { checked ->
                             barkThermal = checked
@@ -341,7 +341,7 @@ fun SettingsDialog(
                     SettingsSubmenuToggle(
                         icon = "💬",
                         title = "Spoken Notifications",
-                        subtitle = "Snappy announcements for incoming messaging app dispatches",
+                        subtitle = "Short spoken alerts for incoming messages",
                         checked = barkNotifs,
                         onCheckedChange = { checked ->
                             barkNotifs = checked
@@ -418,7 +418,7 @@ fun SettingsDialog(
                         contentAlignment = Alignment.Center
                     ) {
                         Text(
-                            text = "No episodic reflections recorded yet.\n\nTap 'Trigger Diary Log Now' to generate one immediately, or allow background cadence.",
+                            text = "No diary entries recorded yet.\n\nEnable Autonomous Reflections in Settings to log entries automatically.",
                             fontSize = 13.sp,
                             color = Color(0x99FFFFFF),
                             textAlign = TextAlign.Center,
@@ -1428,7 +1428,7 @@ fun SettingsDialog(
                                             val next = !hyperPucksEnabled
                                             hyperPucksEnabled = next
                                             prefs.edit().putBoolean(Constants.PREF_HYPER_PUCKS_ENABLED, next).apply()
-                                            com.ghost.api.ui.GhostHudDispatcher.show(context, if (next) "Hyper Pucks enabled" else "Hyper Pucks disabled")
+                                            com.ghost.api.ui.GhostHudDispatcher.show(context, if (next) "Radial Menu enabled" else "Radial Menu disabled")
                                         }
                                         .padding(horizontal = 12.dp, vertical = 9.dp),
                                     horizontalArrangement = Arrangement.SpaceBetween,
@@ -1436,13 +1436,13 @@ fun SettingsDialog(
                                 ) {
                                     Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
                                         Text(
-                                            text = "Hyper Pucks",
+                                            text = "Radial Menu",
                                             fontSize = 13.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = Color.White
                                         )
                                         Text(
-                                            text = "6 orbital quick-action gesture pucks surrounding input bar",
+                                            text = "6 floating directional shortcuts around the input bar",
                                             fontSize = 10.sp,
                                             color = textDim
                                         )
@@ -1452,7 +1452,7 @@ fun SettingsDialog(
                                         onCheckedChange = { checked ->
                                             hyperPucksEnabled = checked
                                             prefs.edit().putBoolean(Constants.PREF_HYPER_PUCKS_ENABLED, checked).apply()
-                                            com.ghost.api.ui.GhostHudDispatcher.show(context, if (checked) "Hyper Pucks enabled" else "Hyper Pucks disabled")
+                                            com.ghost.api.ui.GhostHudDispatcher.show(context, if (checked) "Radial Menu enabled" else "Radial Menu disabled")
                                         },
                                         colors = SwitchDefaults.colors(
                                             checkedThumbColor = accentColor,
@@ -1461,7 +1461,7 @@ fun SettingsDialog(
                                     )
                                 }
 
-                                // Puck & Action Configurator Button
+                                // Radial Menu Configurator Button
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
@@ -1473,7 +1473,7 @@ fun SettingsDialog(
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
                                     Text(
-                                        text = "Customize Pucks, Gestures & Positions",
+                                        text = "Customize Radial Shortcuts & Position",
                                         fontSize = 12.sp,
                                         fontWeight = FontWeight.SemiBold,
                                         color = accentColor
@@ -1523,13 +1523,13 @@ fun SettingsDialog(
                                 ) {
                                     Column(modifier = Modifier.weight(1f).padding(end = 12.dp)) {
                                         Text(
-                                            text = "GPP Cues",
+                                            text = "Barks & Voice Cues",
                                             fontSize = 14.sp,
                                             fontWeight = FontWeight.Medium,
                                             color = Color.White
                                         )
                                         Text(
-                                            text = "Spoken notifications, hardware ticks & ambient announcements",
+                                            text = "Spoken notifications, battery alerts, and device reactions",
                                             fontSize = 11.sp,
                                             color = Color(0x99FFFFFF),
                                             lineHeight = 15.sp
@@ -1540,7 +1540,7 @@ fun SettingsDialog(
                                         onCheckedChange = { checked ->
                                             passiveTtsEnabled = checked
                                             prefs.edit().putBoolean(Constants.PREF_PASSIVE_TTS, checked).apply()
-                                            com.ghost.api.ui.GhostHudDispatcher.show(context, if (checked) "GPP cues enabled" else "GPP cues disabled")
+                                            com.ghost.api.ui.GhostHudDispatcher.show(context, if (checked) "Barks & voice cues enabled" else "Barks & voice cues disabled")
                                         },
                                         colors = SwitchDefaults.colors(
                                             checkedThumbColor = Color(0xFF8BB4F6),

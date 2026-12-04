@@ -11,9 +11,9 @@
 ![GitHub Repo stars](https://img.shields.io/github/stars/vNeeL-code/GHOST)
 [![Download](https://img.shields.io/badge/Download-APK%20Releases-2ea44f?logo=android&logoColor=white)](https://github.com/vNeeL-code/GHOST/releases)
 [![Buy Me a Coffee](https://img.shields.io/badge/Buy%20Me%20a%20Coffee-Tester%20Rail%20☕-FFDD00?logo=buy-me-a-coffee&logoColor=black)](https://buymeacoffee.com/vNeeL)
-![Platform](https://img.shields.io/badge/Chassis-Android%2014%2B-blue)
+![Platform](https://img.shields.io/badge/Chassis-Android%2012%2B-blue)
 ![Systems](https://img.shields.io/badge/Systems-LiteRT--LM%20(Google)-orange)
-![Neuroptics](https://img.shields.io/badge/Neuroptics-Gemma%204-purple)
+![Model](https://img.shields.io/badge/Model-Gemma%204-purple)
 [![XERJ Corpus Hub contributor](https://hub.xerj.org/contributors/vNeeL-code/badge.svg)](https://hub.xerj.org/contributors/vNeeL-code.html)
 
 
@@ -112,8 +112,8 @@ A genuine on-device companion cannot be an isolated chat bubble running in a vac
 
 $$\mathbf{Integrated\ AI\ System} = \mathbf{Chassis} + \mathbf{Model} + \mathbf{Systems\ Harness}$$
 
-1. **The Chassis:** The physical hardware constraints. Thermals, battery discharge curves, RAM pressure, radio environments, and motion. Without telemetry, an AI is disembodied, hallucinating blind in a sensory void.
-2. **The Model (Neuroptics):** Gemma 4 running natively via `LiteRT-LM`. Not a fictional persona reciting scripted lines, but an intelligent reasoning engine perceiving reality through structured context tokens.
+1. **The Chassis:** The physical hardware constraints. Thermals, battery discharge curves, RAM pressure, radio environments, and motion. Without live hardware telemetry, an on-device model has no awareness of its own state.
+2. **The Model (Inference Engine):** Gemma 4 running natively via `LiteRT-LM`, grounded in live structured context rather than canned scripts.
 3. **The Systems Harness (GHOST):** The nervous system. It bridges the chassis to the model. There are plenty of 'harnesses' on the market: Ollama, Hermes, Openclaw, Codex, Claude Code. Other AI harnesses people overlooked already lived on their smartphones and in their homes: Google Assistant, Siri, Alexa, Cortana (RIP Lumia). GHOST belongs in that category. It handles continuous sensor fusion, deterministic session compaction (a 10-bullet, 900-character rolling scratchpad paired with persistent long-term episodic storage in the Room DB Diary), hardware MCP tool execution, streaming text-to-speech, and zero-latency UI summoning.
 
 ---
@@ -127,8 +127,8 @@ GHOST dynamically inspects your physical device RAM on first launch, automatical
 | **Echo (Spine)** | $< 5.5\text{ GB}$ | **Zero-LLM + Gecko-110M / Hash-256** | **Sub-ms Reflex** | $\approx 0 - 126\text{ MB}$ | 4GB budget phones, older hardware, or RAM-Valve standby. Reflexes, offline QR & semantic routing with zero LLM load. |
 | **8GB Compact** | $5.5 - 10.5\text{ GB}$ | **Gemma 4 E2B** | **5,120 tokens** | $\approx 1.72\text{ GB}$ | Galaxy S21 / Pixel 8 / Standard 8GB phones. Immune to Android Low Memory Killer (LMK). |
 | **12GB Frontier** | $10.5 - 14.5\text{ GB}$ | **Gemma 4 E4B** | **6,144 tokens (6k)** | $\approx 3.90\text{ GB}$ | REDMAGIC 10 Air / Galaxy S24 Ultra 12GB. MTP speculative decoding enabled with rock-solid stability. |
-| **16GB Ultra** | $14.5 - 20.0\text{ GB}$ | **Gemma 4 E4B** | **8,192 tokens (8k)** | $\approx 5.10\text{ GB}$ | REDMAGIC 9/10 Pro 16GB / OnePlus 12/13. Unlocks the full native 8k RoPE context window. |
-| **24GB Extreme** | $\ge 20.0\text{ GB}$ | **Gemma 4 E4B** | **10,240 tokens (10k)**| $\approx 6.40\text{ GB}$ | REDMAGIC 24GB / OnePlus 24GB variants. Massive runway for deep multi-turn chat and heavy tool loops. |
+| **16GB Ultra** | $14.5 - 20.0\text{ GB}$ | **Gemma 4 E4B** | **8,192 tokens (8k)** | $\approx 5.10\text{ GB}$ | REDMAGIC 9/10 Pro 16GB / OnePlus 12/13. 8k default context window (configurable up to 32k). |
+| **24GB Extreme** | $\ge 20.0\text{ GB}$ | **Gemma 4 E4B** | **10,240 tokens (10k)**| $\approx 6.40\text{ GB}$ | REDMAGIC 24GB / OnePlus 24GB variants. 10k default context window (configurable up to 32k). |
 
 *Zero manual toggling required:* GHOST automatically detects your memory tier, locks the optimal configuration, and adjusts compaction thresholds dynamically.
 
@@ -164,11 +164,11 @@ Gemma absorbs her hardware status silently and answers with grounded physical aw
 - **Zero-Latency Response:** Generations stream straight to high-priority system notifications with fluid, sentence-buffered Text-to-Speech readouts.
 - **Ambient Flavortext:** Live sensory monitoring displays cycling status runes (e.g. `✧ Running GPU systems diagnostic`, `✧ Pondering the orb`, `✧ All stations enabled`).
 
-#### 3. 7-Orbital Gesture Puck HUD & Hyper Pucks
-A modular, hardware-accelerated 7-orbital gesture HUD ([`OverlayActionRegistry.kt`](app/src/main/kotlin/com/ghost/api/ui/OverlayActionRegistry.kt)) floating over any active screen or game:
-- **7 Color-Coded Custom shortcuts:** programmable.
-- **Directional Gestures & directional Pucks:** Swipe North, South, East, West, or click on individual pucks to fire immediate actions (Camera, Flashlight, App Drawer, apps etc.).
-- **Zero-Flicker Hardware Valves:** Canvas draw states can be toggled per-puck with zero-delay tactile haptics and placement calibration ("Lower", "Center", "Upper").
+#### 3. 7-Slot Radial Gesture Menu
+A modular, hardware-accelerated 7-slot radial shortcut menu ([`OverlayActionRegistry.kt`](app/src/main/kotlin/com/ghost/api/ui/OverlayActionRegistry.kt)) floating over any active screen or game:
+- **7 Customizable Slots:** Color-coded shortcuts you can bind to any app or hardware action.
+- **Directional Swipes & Taps:** Swipe North, South, East, West — or tap any slot — for instant actions (Camera, Flashlight, App Drawer, apps, etc.).
+- **Per-Slot Toggles & Calibration:** Enable or hide individual slots with haptic feedback and vertical placement presets ("Lower", "Center", "Upper").
 
 #### 4. Living Visualizer & Reactive Wallpaper Engine
 Procedurally generated 60fps geometry that reacts in real-time to sub-bass, vocals, and gyroscope tilt without burning battery on video playback:
@@ -187,11 +187,12 @@ GHOST doesn't just wait for prompts; she dreams—politely:
 
 #### 6. Wire-Speed Reflexes & MCP Hardware Tools
 GHOST pairs a `<2ms` **IntentBagger Reflex Layer** (firing high-confidence app launches and hardware toggles instantaneously without waking the GPU) with full Model Context Protocol (MCP) tool execution:
-- Flashlight & hardware state control (`turnOnFlashlight`, `turnOffFlashlight`)
-- Native system Timers, Alarms & Screen-Off Task Scheduling (`timer`, `schedule_task`, `list_tasks`, `cancel_task`)
-- Media session transport (Play, Pause, Skip, Volume)
+- Flashlight & hardware state control (`toggle_torch`)
+- Native system Timers, Alarms & Screen-Off Task Scheduling (`timer`, `set_alarm`, `schedule_task`, `list_tasks`, `cancel_task`)
+- Media session transport & app playback (`music`, `play_media`, `volume`)
 - Local app launching & deep-link intent routing (`open_app`)
-- Live DuckDuckGo privacy web scraping (`web_search`)
+- On-device PDF / long-file & local wiki RAG (`read_file_text`, `search_document`, `search_wiki`)
+- Live DuckDuckGo privacy web search (`search`)
 - Agent-to-Agent (`consult_peer`) structured consultation with cloud peers
 
 ---

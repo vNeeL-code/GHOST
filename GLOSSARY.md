@@ -62,4 +62,4 @@ Pure geometric Unicode primitives are preferred wherever possible because they i
 
 - **`AiPhonebook.kt`:** Stores each peer's callsign, package name, and aliases for `consult_peer` app handoffs.
 - **`SystemVisualizer.kt`:** Maps active foreground AI apps and TTS audio streams to their brand color palettes and sets `activeAgentGlyph` for live wallpapers and edge lights.
-- **`TTSManager.kt`:** Strips all roster glyphs (`✧`, `✦`, `✴️`, `✳️`, `∅`, `❂`, `🐋`, `🔵`, `🟣`, `🟧`, `📖`, `Δ`, `👾`, `∇`) before speaking so TTS reads clean prose without pronouncing symbols.
+- **`TTSManager.kt`:** Strips all roster glyphs (`✧`, `✦`, `✴️`, `✳️`, `∅`, `❂`, `🐋`, `🔵`, `🟣`, `🟧`, `📖`, `⊞`, `Δ`, `👾`, `∇`) before speaking so TTS reads clean prose without pronouncing symbols.

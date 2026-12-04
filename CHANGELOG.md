@@ -33,5 +33,5 @@
 ### 🛡️ Security, Robustness & Telemetry
 - **SHA-256 Tamper-Sealed `identity.md`:** Portable `Documents/GHOST/identity.md` hash-chained into Room `agent_state` with private `.bak` rollback and startup integrity verification.
 - **Empirical Per-Turn Joule Telemetry:** Logs per-turn `mWh`, `Wh`, and `Joules` (via `BATTERY_PROPERTY_CHARGE_COUNTER` × voltage) to `Documents/GHOST/energy_log.jsonl`.
-- **Scoped Storage Resilience & Thermal/Battery Calibration:** Automatic app-scoped fallback for `memory_log.txt` on Android 11+ ownership mismatches, `Worried` state calibrated to `≤ 20%` enter / `25%` exit hysteresis, and `ThermalState.CRITICAL` gated at `≥ 54°C`.
+- **Scoped Storage Resilience & Thermal/Battery Calibration:** Automatic app-scoped fallback for `memory_log.txt` on Android 11+ ownership mismatches, `Worried` state calibrated to `≤ 20%` enter / `25%` exit hysteresis, and notification heat indicator for `ThermalState.CRITICAL` gated at `≥ 54°C` (sysfs critical threshold remains `65°C`).
 - **Trust-Boundary Hardening:** Strict `IntentHandler` action/scheme allowlist, canonical-path sandboxing in `FileToolSet`, expanded `ToolPolicy` risk checks, `[Context]` data-vs-directive prompt guard, full-weekday (`EEEE`) time grounding, and debug-only `Timber.DebugTree()`.

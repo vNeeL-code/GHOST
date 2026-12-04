@@ -74,7 +74,7 @@ class EchoSpineEngineTest {
         )
         assertTrue(
             "Expected honest Echo explanation: ${resp.text}",
-            resp.text.contains("spinal cord", ignoreCase = true) || resp.text.contains("Echo", ignoreCase = true)
+            resp.text.contains("offline reflexes", ignoreCase = true) || resp.text.contains("Echo", ignoreCase = true)
         )
     }
 

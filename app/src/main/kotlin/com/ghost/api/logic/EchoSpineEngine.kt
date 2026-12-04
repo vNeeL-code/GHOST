@@ -33,28 +33,28 @@ object EchoSpineEngine {
 
     enum class EchoReason(val shortLabel: String, val spokenExplanation: String) {
         ECHO_TIER(
-            shortLabel = "Echo Tier (Spinal Cord)",
-            spokenExplanation = "Running in Echo mode on the spinal cord."
+            shortLabel = "Echo Tier",
+            spokenExplanation = "Running in Echo mode with offline reflexes."
         ),
         DOWNLOADING_WEIGHTS(
-            shortLabel = "Downloading Cortex Weights",
-            spokenExplanation = "Still downloading my cortex weights—running on spinal cord reflexes in the meantime."
+            shortLabel = "Downloading Model",
+            spokenExplanation = "Still downloading the AI model—offline reflexes are live in the meantime."
         ),
         RAM_VALVE_SUSPENDED(
-            shortLabel = "RAM Valve Sleeping",
-            spokenExplanation = "Cortex is napping to save RAM—spinal cord reflexes and sensors are still live."
+            shortLabel = "RAM Standby",
+            spokenExplanation = "AI engine is paused to save RAM—offline reflexes and sensors are still live."
         ),
         THERMAL_COOLDOWN(
             shortLabel = "Thermal Cooldown",
-            spokenExplanation = "Cooling down the cortex—spinal cord reflexes are still online."
+            spokenExplanation = "Cooling down the AI engine—offline reflexes are still online."
         ),
         ENGINE_OFF(
-            shortLabel = "Cortex OFF (Echo Active)",
-            spokenExplanation = "Inference engine is set to OFF—running on spinal cord reflexes only."
+            shortLabel = "Engine OFF",
+            spokenExplanation = "Inference engine is set to OFF—running on offline reflexes only."
         ),
         INITIALIZING(
-            shortLabel = "Warming Up Cortex",
-            spokenExplanation = "Cortex is still warming up—spinal cord reflexes are live right now."
+            shortLabel = "Warming Up",
+            spokenExplanation = "AI engine is still warming up—offline reflexes are live right now."
         )
     }
 
