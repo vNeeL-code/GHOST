@@ -755,7 +755,9 @@ class GhostAgent(
                 rawResponse.contains("toggle_torch(") || rawResponse.contains("toggle_torch{") ||
                 rawResponse.contains("media(") || rawResponse.contains("media{") ||
                 rawResponse.contains("flashlight(") || rawResponse.contains("flashlight{") ||
-                rawResponse.contains("search(") || rawResponse.contains("search{")
+                rawResponse.contains("search(") || rawResponse.contains("search{") ||
+                rawResponse.contains("search_files(") || rawResponse.contains("search_files{") ||
+                rawResponse.contains("list_files(") || rawResponse.contains("list_files{")
             if (hasToolCallText) {
                 val recovered = tryExecuteFallbackTool(rawResponse)
                 if (recovered != null) {
@@ -948,7 +950,8 @@ class GhostAgent(
             // Never double-run when LiteRT-LM already returned a complete synthesized reply.
             val isKnowledgeRetrievalTool = lastExecutedToolName?.lowercase(Locale.ROOT) in setOf(
                 "consult_peer", "consultpeer", "search", "web_search", "fetch_webpage",
-                "recall", "read_diary", "read_calendar"
+                "recall", "read_diary", "read_calendar",
+                "search_files", "list_files", "search_document", "search_wiki", "read_file_text"
             )
             val isStallingPromise = isKnowledgeRetrievalTool && cleanResponse.length < 220 &&
                 Regex(
@@ -1500,6 +1503,21 @@ class GhostAgent(
                     .trim().removeSurrounding("\"").removeSurrounding("'")
                 mcpTool.execute_action("search", JSONObject().put("query", query).toString())
             }
+            "search_files" -> {
+                val query = rawBody.removePrefix("{").removeSuffix("}")
+                    .replace(Regex("""^"query"\s*[:=]\s*"""), "")
+                    .replace(Regex("""^query\s*[:=]\s*"""), "")
+                    .trim().removeSurrounding("\"").removeSurrounding("'")
+                mcpTool.search_files(query)
+            }
+            "list_files" -> {
+                val folder = rawBody.removePrefix("{").removeSuffix("}")
+                    .replace(Regex("""^"folder"\s*[:=]\s*"""), "")
+                    .replace(Regex("""^folder\s*[:=]\s*"""), "")
+                    .trim().removeSurrounding("\"").removeSurrounding("'")
+                    .ifBlank { "downloads" }
+                mcpTool.list_files(folder)
+            }
             "consult_peer", "consultpeer" -> {
                 mcpTool.execute_action("consult_peer", argsBody)
             }
@@ -1598,6 +1616,11 @@ class GhostAgent(
             }
             "search", "execute_background_search" -> {
                 lastExecutedToolName = "search"
+                lastExecutedToolResult = output
+                ""
+            }
+            "search_files", "list_files" -> {
+                lastExecutedToolName = actionName
                 lastExecutedToolResult = output
                 ""
             }

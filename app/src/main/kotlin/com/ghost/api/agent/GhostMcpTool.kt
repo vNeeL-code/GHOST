@@ -150,7 +150,10 @@ class GhostMcpTool(
     fun calendar(title: String, description: String = "", minutes: Int = 30): Map<String, String> =
         executeMcpAction("calendar", JSONObject().put("title", title).put("description", description).put("minutes", minutes).toString())
 
-    fun search_files(query: String): Map<String, String> =
+    @Tool(description = "Searches device storage and MediaStore for local files by name, keyword, or extension (e.g. 'mp3', 'snake eyes', 'pdf').")
+    fun search_files(
+        @ToolParam(description = "Filename, keyword, or extension (e.g. 'mp3', 'snake eyes', 'pdf')") query: String
+    ): Map<String, String> =
         executeMcpAction("search_files", JSONObject().put("query", query).toString())
 
     fun list_files(folder: String = "downloads"): Map<String, String> =
