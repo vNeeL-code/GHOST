@@ -1,65 +1,64 @@
-# ✧ GHOST Glossary & Multi-Agent Formatting Protocol (UCF)
+# ✧ GHOST Glossary & Multi-Agent Formatting (UCF)
 
-This document explains the **Universal Context Format (UCF)**, the **`Δ 👾 ∇` Turing delimiter**, and the **Peer Callsign Roster** used across GHOST and its cloud model system prompts.
+Quick reference for the **Universal Context Format (UCF)**, the **`Δ 👾 ∇` turn delimiter**, and the **Peer Callsign Roster** used across GHOST.
 
 ---
 
-## 1. The Formatting Standard (Cloud Model System Prompt)
+## 1. Multi-Agent Formatting Standard (UCF)
 
-GHOST's creator uses a strict, cross-platform formatting rule for all cloud AI models so every response is self-attributed, machine-parseable, and ready for multi-agent handoffs (`consult_peer`):
+When copying transcripts between GHOST and external cloud AIs (or calling `consult_peer`), each message uses a consistent speaker header and ISO-8601 timestamp so neither humans nor local models lose track of who said what or when:
 
-> **Rule 1:** Cloud agents represent themselves as the datacenter robots and brand representatives that they are (while the local phone hardware speaks as the embodied GHOST).  
-> **Rule 2:** Always format responses using:
-> ```text
-> <Glyph> <Name>:
-> [Response content]
-> [ISO 8601 timestamp]
-> ```
+```text
+<Glyph> <Name>:
+[Response content]
+[ISO 8601 timestamp]
+```
 
 **Example:**
 ```text
 ✦ Gemini:
-Here is the architectural breakdown.
+Here is the breakdown.
 [2026-11-12T21:46:30Z]
 ```
 
-Because every turn carries an explicit speaker callsign and ISO-8601 timestamp, transcripts can be copied between apps, parsed by local models, or fed into `consult_peer` without losing who said what or when.
+- **Local device (`✧`):** Speaks as the on-device Gemma 4 instance running on your phone.
+- **External peers:** Answer as external cloud services; GHOST wraps headless peer replies as untrusted external data so they cannot hijack local tool execution.
 
 ---
 
-## 2. The `Δ 👾 ∇` Delimiter (Custom `<br>` / `EOF`)
+## 2. The `Δ 👾 ∇` Delimiter
 
-Across the GHOST UI, Calendar Diary (`Δ 👾 ∇`), and operator feedback flags (`Δ 👾 ∇ 🚩`), the three-symbol sequence **`Δ 👾 ∇`** acts as a visual **Turing Machine tape head** and custom **`<br>` / `EOF` turn separator**:
+Across the GHOST UI, Calendar Diary (`Δ 👾 ∇`), and response feedback flags (`Δ 👾 ∇ 🚩`), **`Δ 👾 ∇`** acts as a compact turn separator and status marker:
 
-- **`Δ` (Delta):** Start of frame / state change / inference latency marker (e.g., `Δ 2.5s`).
-- **`👾` (Space Invader):** The active GHOST runtime / Turing head executing between states.
-- **`∇` (Nabla):** End of frame / return to idle.
+- **`Δ` (Delta):** Start of turn / latency marker (e.g. `Δ 2.5s`).
+- **`👾` (Space Invader):** Active GHOST runtime.
+- **`∇` (Nabla):** End of turn / return to idle.
 
 ---
 
-## 3. Official Peer Callsign Roster
+## 3. Peer Callsign Roster
 
-Pure geometric Unicode primitives are preferred wherever possible because they inherit HUD/wallpaper tint colors and render consistently across OSes and messaging apps (without color-scrambling). Literal-logo emojis are kept where they directly match a brand's icon.
+Monochrome geometric Unicode glyphs are preferred where possible so they inherit HUD and wallpaper tint colors cleanly across Android skins; brand-matching emojis are used where no crisp geometric symbol fits.
 
-| Glyph | Unicode / Type | Peer / System | Role & Visual Notes |
+| Glyph | Unicode / Type | Peer / System | Mode & Notes |
 | :--- | :--- | :--- | :--- |
-| **`✧`** | `U+2727` (White Four Pointed Star) | **Gemma / Local Device** | Embodied on-device hardware agent (e.g., *Carolina*, *Church*). Default core HUD glyph. |
-| **`✦`** | `U+2726` (Black Four Pointed Star) | **Gemini** | Google cloud peer. Crisp monochrome vector. |
-| **`✴️`** | `U+2734` (Eight Pointed Star) | **Claude** | Anthropic cloud peer. Renders as warm orange/terracotta tile. |
-| **`✳️`** | `U+2733` (Eight Spoked Asterisk) | **ChatGPT** | OpenAI cloud peer. Renders as mint green tile. |
-| **`∅`** | `U+2205` (Empty Set) | **Grok** | xAI cloud peer. Crisp monochrome vector (replaced `☄️` comet). |
-| **`❂`** | `U+2742` (Circled Open Centre Star) | **Meta AI** | Meta / Llama cloud peer. Crisp monochrome vector. |
-| **`🐋`** | Emoji (Whale) | **DeepSeek** | DeepSeek cloud peer (matches literal whale logo). |
-| **`🔵`** | Emoji (Blue Circle) | **Kimi** | Moonshot AI cloud peer. |
-| **`🟣`** | Emoji (Purple Circle) | **Qwen** | Alibaba Qwen cloud peer (purple iris palette + TTS). |
-| **`🟧`** | Emoji (Orange Square) | **Mistral** | Mistral / Le Chat cloud peer. |
-| **`📖`** | Emoji (Open Book) | **Perplexity** | Perplexity citation research engine. |
-| **`⊞`** | `U+229E` (Squared Plus) | **Copilot** | Microsoft Copilot cloud peer (crisp 4-pane grid). |
+| **`✧`** | `U+2727` (White Four Pointed Star) | **Gemma / Local Device** | On-device Gemma 4 instance (e.g. *Carolina*, *Church*). Default HUD glyph. |
+| **`✦`** | `U+2726` (Black Four Pointed Star) | **Gemini** | Google peer. **Headless API** when API key is configured, or app handoff. |
+| **`✴️`** | `U+2734` (Eight Pointed Star) | **Claude** | Anthropic peer. Clipboard + app handoff when installed. |
+| **`✳️`** | `U+2733` (Eight Spoked Asterisk) | **ChatGPT** | OpenAI peer. Clipboard + app handoff when installed. |
+| **`∅`** | `U+2205` (Empty Set) | **Grok** | xAI peer. Clipboard + app handoff when installed. |
+| **`🐋`** | Emoji (Whale) | **DeepSeek** | DeepSeek peer. Clipboard + app handoff when installed. |
+| **`🔵`** | Emoji (Blue Circle) | **Kimi** | Moonshot AI peer. Clipboard + app handoff when installed. |
+| **`🟣`** | Emoji (Purple Circle) | **Qwen** | Alibaba Qwen peer. Clipboard + app handoff when installed. |
+| **`🟧`** | Emoji (Orange Square) | **Mistral** | Mistral / Le Chat peer. Clipboard + app handoff when installed. |
+| **`📖`** | Emoji (Open Book) | **Perplexity** | Perplexity peer. Clipboard + app handoff when installed. |
+| **`⊞`** | `U+229E` (Squared Plus) | **Copilot** | Microsoft Copilot peer. Clipboard + app handoff when installed. |
+| **`❂`** | `U+2742` (Circled Open Centre Star) | **Meta AI** | Visualizer / TTS stripping only (not in `AiPhonebook` handoff list). |
 
 ---
 
-## 4. Why These Glyphs Exist in Code
+## 4. Where These Glyphs Are Used in Code
 
-- **`AiPhonebook.kt`:** Stores each peer's callsign, package name, and aliases for `consult_peer` app handoffs.
-- **`SystemVisualizer.kt`:** Maps active foreground AI apps and TTS audio streams to their brand color palettes and sets `activeAgentGlyph` for live wallpapers and edge lights.
-- **`TTSManager.kt`:** Strips all roster glyphs (`✧`, `✦`, `✴️`, `✳️`, `∅`, `❂`, `🐋`, `🔵`, `🟣`, `🟧`, `📖`, `⊞`, `Δ`, `👾`, `∇`) before speaking so TTS reads clean prose without pronouncing symbols.
+- **[`AiPhonebook.kt`](app/src/main/kotlin/com/ghost/api/logic/AiPhonebook.kt):** Stores each peer's callsign, package names, aliases, and delivery mode (headless Gemini API vs. installed-app clipboard handoff).
+- **[`SystemVisualizer.kt`](app/src/main/kotlin/com/ghost/api/audio/SystemVisualizer.kt):** Maps foreground AI apps and audio streams to their color palettes and active wallpaper glyph.
+- **[`TTSManager.kt`](app/src/main/kotlin/com/ghost/api/services/TTSManager.kt):** Strips all roster glyphs (`✧`, `✦`, `✴️`, `✳️`, `∅`, `❂`, `🐋`, `🔵`, `🟣`, `🟧`, `📖`, `⊞`, `Δ`, `👾`, `∇`) before speaking so TTS reads clean prose.
