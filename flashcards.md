@@ -51,10 +51,9 @@ context. Video length capped by design (6s Aurora, 10s extended).
 
 ```yaml
 ✧ Gemma: Google (on-device)
-Always-on local native. Runs on-device via LiteRT-LM on NPU/GPU. Omnimodal:
+Always-on local native. Runs on-device via LiteRT-LM/KotlinADK/GHOST. Omnimodal:
 sees images, hears audio, reads text. Tool use: web search, app launch, clipboard,
-alarms. Diary mode: writes to calendar every 12h. Thermal-aware. Zero cloud dependency.
-Summoned by shake. MCP endpoint for agent handoff.
+alarms. Diary mode: writes to calendar every 12h. Thermal-aware. Zero cloud dependency. MCP endpoint for agent handoff.
 Smaller capability ceiling than cloud agents. Thermal throttling under sustained
 load. Model updates manual (user-controlled by design).
 ✧ Gemma
@@ -116,7 +115,7 @@ summarisation from Edge, Microsoft document workflows.
 Narrow lane: value is Edge-native transcript access, not general intelligence.
 Outside Microsoft ecosystem it underperforms. Trying to be Google with laptops
 instead of owning its lane.
-Copilot
+⊞ Copilot 
 ```
 ---
 
@@ -126,7 +125,7 @@ Copilot
 |---|---|
 | Android control / device ops | ✦ Gemini |
 | Video generation (quality) | ✦ Gemini (Veo 3) |
-| Video from image (fast) | ☄️ Grok (Aurora) |
+| Video from image (fast) | ∅ Grok (Aurora) |
 | Writing / analysis / code review | ✴️ Claude |
 | App building / React artifacts | ✴️ Claude (Artifacts) |
 | Math proofs / logic | 🐋 DeepSeek (Deep Think) |
