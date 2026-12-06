@@ -62,11 +62,11 @@ class GemmaEngine(private val context: Context) : LlmBackend {
         }
     }
     
-    // Sampler config for inference - balanced 4-bit E4B tuning (temp=0.75, topP=0.90, topK=50)
+    // Sampler config for inference - tuned for 4-bit E4B focus + grammar headroom (temp=0.65, topP=0.90, topK=45)
     private var samplerConfig: SamplerConfig = SamplerConfig(
-        topK = 50,
+        topK = 45,
         topP = 0.90,
-        temperature = 0.75
+        temperature = 0.65
     )
 
     override var activeBackend: String? = null

@@ -33,7 +33,7 @@
 - **Solved Alignment:** Removed the legacy `15dp` upward vertical offset from `OverlayManager` and all 4 live wallpapers in `AvatarWallpaperService` so the input pill and wallpapers lock dead-on true physical screen center.
 
 ### 🛡️ Security, Robustness & Stability
-- **Critical RAM-Valve & Pipeline Fixes:** Fixed `TRIM_MEMORY_UI_HIDDEN` unloading Gemma 4 on every app switch, fixed the double tool-continuation pass on `search`/`consult_peer`, tuned the 4-bit Gemma 4 sampler to `0.75 / 0.90 / 50`, and hardened output sanitization.
+- **Critical RAM-Valve & Pipeline Fixes:** Fixed `TRIM_MEMORY_UI_HIDDEN` unloading Gemma 4 on every app switch, fixed the double tool-continuation pass on `search`/`consult_peer`, tuned the 4-bit Gemma 4 sampler to `0.65 / 0.90 / 45`, and hardened output sanitization.
 - **SHA-256 Tamper-Sealed `identity.md`:** Portable `Documents/GHOST/identity.md` hash-chained into Room `agent_state` with private `.bak` rollback and startup integrity verification.
 - **Empirical Per-Turn Joule Telemetry:** Logs per-turn `mWh`, `Wh`, and `Joules` (via `BATTERY_PROPERTY_CHARGE_COUNTER` × voltage) to `Documents/GHOST/energy_log.jsonl`.
 - **Scoped Storage Resilience & Thermal/Battery Calibration:** Automatic app-scoped fallback for `memory_log.txt` on Android 11+ ownership mismatches, `Worried` state calibrated to `≤ 20%` enter / `25%` exit hysteresis, and notification heat indicator gated at `≥ 54°C` (sysfs critical threshold remains `65°C`).

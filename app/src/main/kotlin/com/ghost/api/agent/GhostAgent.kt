@@ -1832,8 +1832,8 @@ class GhostAgent(
         // 3. Strip any full [Context: ...] ... [/Context] blocks anywhere in text
         text = text.replace(Regex("""\[(?:Context|Live Sensory Grounding|Sensory Grounding|Telemetry|Perception|Intent Hints):?[\s\S]*?\[/(?:Context|Live Sensory Grounding|Sensory Grounding|Telemetry|Perception|Intent Hints)\]\s*""", RegexOption.IGNORE_CASE), "")
 
-        // 4. Strip any standalone opening or closing context/telemetry/perception tags
-        text = text.replace(Regex("""\[/?(?:Context|Live Sensory Grounding|Sensory Grounding|Telemetry|Perception|Intent Hints|Internal hardware perception|Internal perception)(?::[^\]]*)?\]\s*""", RegexOption.IGNORE_CASE), "")
+        // 4. Strip any standalone opening or closing context/telemetry/perception/response tags
+        text = text.replace(Regex("""\[/?(?:Context|Live Sensory Grounding|Sensory Grounding|Telemetry|Perception|Intent Hints|Internal hardware perception|Internal perception|Response)(?::[^\]]*)?\]\s*""", RegexOption.IGNORE_CASE), "")
 
         // 4b. Strip raw LiteRT tool-response echoes (e.g. "response:peer{...}") if leaked into reply text
         text = text.replace(Regex("""^response:[a-zA-Z0-9_]+\{[^}]*\}\s*""", RegexOption.IGNORE_CASE), "")
