@@ -40,13 +40,13 @@ clock or metadata. "Deep Think" adds latency. Bare-bones UX by design.
 ```
 
 ```yaml
-☄️ Grok: xAI
+∅ Grok: SpaceX
 Real-time social pulse and image/video engine. Aurora: 10-second photorealistic
 video with synced audio. Native X platform integration. Real-time web synthesis.
 Best for: current events, image generation, Aurora video, gossip layer.
 Can surface conflicting data from noisy sources. May overindex on social media
 context. Video length capped by design (6s Aurora, 10s extended).
-☄️ Grok
+∅ Grok 
 ```
 
 ```yaml
@@ -109,7 +109,7 @@ Not the widest capability ceiling — does fewer things, does them cleanly.
 ```
 
 ```yaml
-🔶️ Copilot: Microsoft
+⊞ Copilot: Microsoft
 Edge browser native. Direct video transcript access via OCR — no external tool
 required. Microsoft ecosystem (Word/Excel/Teams/OneDrive). Best for: video
 summarisation from Edge, Microsoft document workflows.
@@ -118,25 +118,6 @@ Outside Microsoft ecosystem it underperforms. Trying to be Google with laptops
 instead of owning its lane.
 Copilot
 ```
-
----
-
-## Platform Nodes
-*Not conversational agents — memory and comms infrastructure.*
-
-| Node | Platform | Role |
-|---|---|---|
-| 🗨 **Messenger** | Meta | Personal comms + self cross-device clipboard |
-| 🐦 **X** | X Corp | Real-time public data stream (Grok's feed) |
-| 🛸 **Reddit** | Reddit | Community archive, niche discourse RAG |
-| 💼 **LinkedIn** | Microsoft | Professional graph, career/dev data |
-| 📂 **Tumblr** | Automattic | Core archive — devlogs, project milestones |
-| 📺 **YouTube** | Google | Visual/cinematic layer — demos, trailers |
-| ♻️ **Drive** | Google | Volatile working memory, collaborative docs |
-| 📧 **Gmail** | Google | Formal comms, API keys, notifications |
-| 🔉 **YT Music** | Google | Ambient/audio layer — Bumblebee protocol |
-| 👾 **Android** | Google | Orchestrator substrate — the OS itself |
-
 ---
 
 ## Quick Routing
@@ -154,8 +135,8 @@ Copilot
 | Multilingual / video analysis | 🟣 Qwen |
 | Web search + citations | 📖 Perplexity |
 | PDF / formal audit report | 🟧 Mistral |
-| Microsoft / video transcripts | 🔶️ Copilot (Edge) |
-| Real-time news / social | ☄️ Grok |
+| Microsoft / video transcripts | ⊞ Copilot (Edge) |
+| Real-time news / social | ∅ Grok |
 
 ---
 
@@ -181,9 +162,9 @@ Every message must include agent identity to prevent role drift.
 m+l → ✦ Gemini
 m+k → ✴️ Claude
 m+w → 🐋 DeepSeek
-m+r → 🔶️ Copilot
-m+x → ☄️ Grok
-m+m → 🗨 Meta
+m+r → ⊞ Copilot 
+m+x → ∅ Grok 
+m+m → ❂ Meta 
 ```
 
 ---
