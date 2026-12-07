@@ -282,6 +282,18 @@ object Constants {
     const val BATTERY_WORRIED_ENTER_PERCENT = 20
     const val BATTERY_WORRIED_EXIT_PERCENT = 25
 
+    // Always-On Display (Playing-Card OLED DreamService) Preferences
+    const val PREF_AOD_THEME = "aod_theme" // AUTO, ORBITAL_STAR, HEX_LATTICE, PRISMATIC_DELTA, CUBOID_BLACK_SUN
+    const val PREF_AOD_TIMEOUT_SEC = "aod_timeout_sec" // 15 (Recommended), 30, 60, 300, -1 (While Charging), 0 (Off)
+    const val PREF_AOD_BATTERY_GUARD = "aod_battery_guard" // Auto-exit <= 20% unplugged
+    const val PREF_AOD_POCKET_GUARD = "aod_pocket_guard" // Proximity sensor pocket/face-down auto-off
+    const val PREF_AOD_AUTO_ROTATE = "aod_auto_rotate" // 360-degree gravity-sensor flip (ignores system rotation lock)
+    const val PREF_AOD_SHOW_CLOCK = "aod_show_clock"
+    const val PREF_AOD_SHOW_BATTERY = "aod_show_battery"
+    const val PREF_AOD_SHOW_NOTIFS = "aod_show_notifs"
+    const val PREF_AOD_SHOW_MEDIA = "aod_show_media"
+    const val PREF_AOD_BRIGHTNESS = "aod_brightness" // 5..30 percent
+
     // Summon Controls (Shake & Edge Nub Handle)
     const val PREF_SUMMON_METHOD = "summon_method" // "SHAKE", "EDGE_NUB", "BOTH", "OFF"
     const val SUMMON_METHOD_SHAKE = "SHAKE"

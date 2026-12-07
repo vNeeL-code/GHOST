@@ -1898,8 +1898,8 @@ fun SettingsDialog(
                         }
                     }
 
-                        // === Σ · Operator Pass / Guardian (Sigma) ===
-                        val passTitle = if (BuildConfig.DISTRIBUTION_FLAVOR == "fdroid") "Guardian" else "Operator Pass"
+                        // === Σ · AOD & Operator / Guardian (Sigma) ===
+                        val passTitle = if (BuildConfig.DISTRIBUTION_FLAVOR == "fdroid") "AOD & Guardian" else "AOD & Operator"
                         item {
                             SettingsSectionHeader(
                                 title = "Σ · $passTitle",
@@ -1908,6 +1908,301 @@ fun SettingsDialog(
                             )
                         }
                         if (isSectionExpanded(passTitle)) {
+                            // Playing-Card OLED Always-On Display (Native Android Screen Saver)
+                            item {
+                                var aodTheme by remember { mutableStateOf(prefs.getString(Constants.PREF_AOD_THEME, "AUTO") ?: "AUTO") }
+                                var aodTimeoutSec by remember { mutableStateOf(prefs.getInt(Constants.PREF_AOD_TIMEOUT_SEC, 15)) }
+                                var aodBatteryGuard by remember { mutableStateOf(prefs.getBoolean(Constants.PREF_AOD_BATTERY_GUARD, true)) }
+                                var aodPocketGuard by remember { mutableStateOf(prefs.getBoolean(Constants.PREF_AOD_POCKET_GUARD, true)) }
+                                var aodAutoRotate by remember { mutableStateOf(prefs.getBoolean(Constants.PREF_AOD_AUTO_ROTATE, true)) }
+                                var aodShowClock by remember { mutableStateOf(prefs.getBoolean(Constants.PREF_AOD_SHOW_CLOCK, true)) }
+                                var aodShowBattery by remember { mutableStateOf(prefs.getBoolean(Constants.PREF_AOD_SHOW_BATTERY, true)) }
+                                var aodShowNotifs by remember { mutableStateOf(prefs.getBoolean(Constants.PREF_AOD_SHOW_NOTIFS, true)) }
+                                var aodShowMedia by remember { mutableStateOf(prefs.getBoolean(Constants.PREF_AOD_SHOW_MEDIA, true)) }
+                                var aodBrightness by remember { mutableStateOf(prefs.getInt(Constants.PREF_AOD_BRIGHTNESS, 18).coerceIn(5, 30)) }
+
+                                Surface(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .padding(bottom = 10.dp)
+                                        .clip(RoundedCornerShape(12.dp))
+                                        .border(1.dp, Color(0x448BB4F6), RoundedCornerShape(12.dp)),
+                                    color = cardBg
+                                ) {
+                                    Column(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .padding(14.dp)
+                                    ) {
+                                        Text(
+                                            text = "Always-On Display (OLED Screen Saver)",
+                                            fontSize = 14.sp,
+                                            fontWeight = FontWeight.Bold,
+                                            color = Color(0xFF8BB4F6)
+                                        )
+                                        Text(
+                                            text = "Playing-card symmetry, dead-center flattened geometry, and 360° orientation.",
+                                            fontSize = 11.sp,
+                                            color = Color(0x99FFFFFF),
+                                            lineHeight = 15.sp,
+                                            modifier = Modifier.padding(top = 2.dp, bottom = 10.dp)
+                                        )
+
+                                        // 1. Thematic AOD Style (matches 4 wallpapers)
+                                        Text(
+                                            text = "AOD Theme",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color(0xCCFFFFFF),
+                                            modifier = Modifier.padding(bottom = 6.dp)
+                                        )
+                                        val aodThemes = listOf(
+                                            "AUTO" to "Auto",
+                                            "ORBITAL_STAR" to "Star",
+                                            "HEX_LATTICE" to "Hex",
+                                            "PRISMATIC_DELTA" to "Delta",
+                                            "CUBOID_BLACK_SUN" to "Sun"
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            aodThemes.forEach { (key, label) ->
+                                                val selected = aodTheme == key
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (selected) Color(0xFF334B77) else Color(0xFF1A1D24))
+                                                        .border(1.dp, if (selected) Color(0xFF8BB4F6) else Color(0x33FFFFFF), RoundedCornerShape(8.dp))
+                                                        .clickable {
+                                                            aodTheme = key
+                                                            prefs.edit().putString(Constants.PREF_AOD_THEME, key).apply()
+                                                        }
+                                                        .padding(vertical = 7.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 11.sp,
+                                                        fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                                        color = if (selected) Color.White else Color(0xAAFFFFFF)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        // 2. Timeout Selector (lowest timer explicitly marked Recommended)
+                                        Text(
+                                            text = "Timeout",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color(0xCCFFFFFF),
+                                            modifier = Modifier.padding(bottom = 6.dp)
+                                        )
+                                        val timeoutRow1 = listOf(15 to "15s (Rec.)", 30 to "30s", 60 to "1m")
+                                        val timeoutRow2 = listOf(300 to "5m", -1 to "Charging", 0 to "Off")
+                                        listOf(timeoutRow1, timeoutRow2).forEach { rowItems ->
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth().padding(bottom = 6.dp),
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                rowItems.forEach { (sec, label) ->
+                                                    val selected = aodTimeoutSec == sec
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .weight(1f)
+                                                            .clip(RoundedCornerShape(8.dp))
+                                                            .background(if (selected) Color(0xFF334B77) else Color(0xFF1A1D24))
+                                                            .border(1.dp, if (selected) Color(0xFF8BB4F6) else Color(0x33FFFFFF), RoundedCornerShape(8.dp))
+                                                            .clickable {
+                                                                aodTimeoutSec = sec
+                                                                prefs.edit().putInt(Constants.PREF_AOD_TIMEOUT_SEC, sec).apply()
+                                                            }
+                                                            .padding(vertical = 7.dp),
+                                                        contentAlignment = Alignment.Center
+                                                    ) {
+                                                        Text(
+                                                            text = label,
+                                                            fontSize = 11.sp,
+                                                            fontWeight = if (selected) FontWeight.Bold else FontWeight.Normal,
+                                                            color = if (selected) Color.White else Color(0xAAFFFFFF)
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(6.dp))
+
+                                        // 3. Display Layers (Clock, Battery, Notifs, Media Art)
+                                        Text(
+                                            text = "Display Layers",
+                                            fontSize = 12.sp,
+                                            fontWeight = FontWeight.Medium,
+                                            color = Color(0xCCFFFFFF),
+                                            modifier = Modifier.padding(bottom = 6.dp)
+                                        )
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                        ) {
+                                            val layers = listOf(
+                                                Triple("Clock", aodShowClock) { v: Boolean -> aodShowClock = v; prefs.edit().putBoolean(Constants.PREF_AOD_SHOW_CLOCK, v).apply() },
+                                                Triple("Battery", aodShowBattery) { v: Boolean -> aodShowBattery = v; prefs.edit().putBoolean(Constants.PREF_AOD_SHOW_BATTERY, v).apply() },
+                                                Triple("Notifs", aodShowNotifs) { v: Boolean -> aodShowNotifs = v; prefs.edit().putBoolean(Constants.PREF_AOD_SHOW_NOTIFS, v).apply() },
+                                                Triple("Media", aodShowMedia) { v: Boolean -> aodShowMedia = v; prefs.edit().putBoolean(Constants.PREF_AOD_SHOW_MEDIA, v).apply() }
+                                            )
+                                            layers.forEach { (label, active, onToggleLayer) ->
+                                                Box(
+                                                    modifier = Modifier
+                                                        .weight(1f)
+                                                        .clip(RoundedCornerShape(8.dp))
+                                                        .background(if (active) Color(0xFF283C60) else Color(0xFF1A1D24))
+                                                        .border(1.dp, if (active) Color(0xFF8BB4F6) else Color(0x33FFFFFF), RoundedCornerShape(8.dp))
+                                                        .clickable { onToggleLayer(!active) }
+                                                        .padding(vertical = 7.dp),
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Text(
+                                                        text = label,
+                                                        fontSize = 11.sp,
+                                                        color = if (active) Color.White else Color(0x88FFFFFF)
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                        Spacer(modifier = Modifier.height(10.dp))
+
+                                        // 4. Guards & 360° Auto-Flip
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text("Battery Guard (≤ 20%)", fontSize = 13.sp, color = Color.White)
+                                                Text("Auto-exits AOD when unplugged at or below 20%", fontSize = 11.sp, color = Color(0x99FFFFFF))
+                                            }
+                                            Switch(
+                                                checked = aodBatteryGuard,
+                                                onCheckedChange = {
+                                                    aodBatteryGuard = it
+                                                    prefs.edit().putBoolean(Constants.PREF_AOD_BATTERY_GUARD, it).apply()
+                                                }
+                                            )
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text("Pocket / Face-Down Guard", fontSize = 13.sp, color = Color.White)
+                                                Text("Proximity sensor exits immediately if covered", fontSize = 11.sp, color = Color(0x99FFFFFF))
+                                            }
+                                            Switch(
+                                                checked = aodPocketGuard,
+                                                onCheckedChange = {
+                                                    aodPocketGuard = it
+                                                    prefs.edit().putBoolean(Constants.PREF_AOD_POCKET_GUARD, it).apply()
+                                                }
+                                            )
+                                        }
+
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {
+                                                Text("360° Auto-Flip", fontSize = 13.sp, color = Color.White)
+                                                Text("Rotates upright, landscape, or upside-down even with rotation lock on", fontSize = 11.sp, color = Color(0x99FFFFFF))
+                                            }
+                                            Switch(
+                                                checked = aodAutoRotate,
+                                                onCheckedChange = {
+                                                    aodAutoRotate = it
+                                                    prefs.edit().putBoolean(Constants.PREF_AOD_AUTO_ROTATE, it).apply()
+                                                }
+                                            )
+                                        }
+
+                                        Spacer(modifier = Modifier.height(6.dp))
+
+                                        // 5. OLED Brightness Cap
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("OLED Brightness Cap", fontSize = 12.sp, color = Color(0xCCFFFFFF))
+                                            Text("$aodBrightness%", fontSize = 12.sp, fontWeight = FontWeight.Bold, color = Color(0xFF8BB4F6))
+                                        }
+                                        Slider(
+                                            value = aodBrightness.toFloat(),
+                                            onValueChange = { aodBrightness = it.toInt().coerceIn(5, 30) },
+                                            onValueChangeFinished = {
+                                                prefs.edit().putInt(Constants.PREF_AOD_BRIGHTNESS, aodBrightness).apply()
+                                            },
+                                            valueRange = 5f..30f,
+                                            steps = 24
+                                        )
+
+                                        // 6. Action Buttons: System Screen Saver + Live Preview
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1.3f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color(0xFF334B77))
+                                                    .clickable {
+                                                        try {
+                                                            context.startActivity(
+                                                                android.content.Intent(android.provider.Settings.ACTION_DREAM_SETTINGS).apply {
+                                                                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                }
+                                                            )
+                                                        } catch (_: Exception) {
+                                                            com.ghost.api.ui.GhostHudDispatcher.show(context, "Open Android Display -> Screen saver to select GHOST AOD")
+                                                        }
+                                                    }
+                                                    .padding(vertical = 10.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("Set Screen Saver", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color.White)
+                                            }
+                                            Box(
+                                                modifier = Modifier
+                                                    .weight(1f)
+                                                    .clip(RoundedCornerShape(8.dp))
+                                                    .background(Color(0xFF1E293B))
+                                                    .border(1.dp, Color(0xFF8BB4F6), RoundedCornerShape(8.dp))
+                                                    .clickable {
+                                                        try {
+                                                            context.startActivity(
+                                                                android.content.Intent(context, com.ghost.api.ui.aod.GhostAodPreviewActivity::class.java).apply {
+                                                                    addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                                                                }
+                                                            )
+                                                        } catch (_: Exception) {}
+                                                    }
+                                                    .padding(vertical = 10.dp),
+                                                contentAlignment = Alignment.Center
+                                            ) {
+                                                Text("Preview AOD", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, color = Color(0xFF8BB4F6))
+                                            }
+                                        }
+                                    }
+                                }
+                            }
                             if (BuildConfig.SHOW_OPERATOR_PASS_PAYWALL) {
                                 // Play Store Flavor: Operator Pass (Tree Fiddy 🦕💭💸 Hunter vs Δ 👾 ∇ Operator)
                             item {

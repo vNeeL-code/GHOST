@@ -158,13 +158,13 @@ class GhostForegroundNotificationController(
         val ramUsedPercent = ctx?.system?.ramUsedPercent ?: 0
         val isThermalStress = try {
             val state = hardwarePropertiesManager?.thermalState?.value
-            (state == HardwarePropertiesManager.ThermalState.CRITICAL && cpuTemp >= 54) ||
-            (state == HardwarePropertiesManager.ThermalState.HOT && cpuTemp >= 52) ||
-            cpuTemp >= 58
+            (state == HardwarePropertiesManager.ThermalState.CRITICAL && cpuTemp >= 62) ||
+            (state == HardwarePropertiesManager.ThermalState.HOT && cpuTemp >= 60) ||
+            cpuTemp >= 64
         } catch (e: Exception) {
             false
         }
-        // Hysteresis latch: enter Worried at <= 20% when discharging, exit once charging or >= 25%
+        // Hysteresis latch: enter Low Battery at <= 20% when discharging, exit once charging or >= 25%
         isBatteryWorriedLatched = when {
             isCharging -> false
             battLevel <= Constants.BATTERY_WORRIED_ENTER_PERCENT -> true
@@ -175,7 +175,8 @@ class GhostForegroundNotificationController(
             .getString(Constants.PREF_USER_BACKEND, "AUTO")
 
         return when {
-            isBatteryWorriedLatched || isThermalStress -> "🔴 Worried 🪫✧💦"
+            isBatteryWorriedLatched -> "🔴 Low Battery 🪫✧"
+            isThermalStress -> "🔴 Warm 🌡️✧"
             isInferencing || (isSuspendedDueToRam && ramUsedPercent >= 54) || downloadState is ModelDownloader.DownloadState.Downloading -> "🟠 Busy 🔥✧💦"
             !isGemmaLoaded || isSuspendedDueToRam || userBackend == "OFF" -> "🔵 Napping ⚡🐑⚡"
             else -> "🟢 Fully operational ✧"

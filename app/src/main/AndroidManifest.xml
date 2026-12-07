@@ -118,6 +118,27 @@
                 android:name="android.voice_interaction"
                 android:resource="@xml/voice_interaction_service" />
         </service>
+
+        <!-- PLAYING-CARD OLED ALWAYS-ON DISPLAY (NATIVE SCREEN SAVER) -->
+        <service
+            android:name=".ui.aod.GhostDreamService"
+            android:label="✧ GHOST AOD"
+            android:permission="android.permission.BIND_DREAM_SERVICE"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.service.dreams.DreamService" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <meta-data
+                android:name="android.service.dream"
+                android:resource="@xml/ghost_dream" />
+        </service>
+
+        <activity
+            android:name=".ui.aod.GhostAodPreviewActivity"
+            android:exported="false"
+            android:theme="@android:style/Theme.Black.NoTitleBar.Fullscreen"
+            android:excludeFromRecents="true" />
         
         <service
             android:name=".GemmaVoiceInteractionSessionService"

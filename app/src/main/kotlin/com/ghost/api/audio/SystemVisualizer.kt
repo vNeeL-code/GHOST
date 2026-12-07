@@ -68,9 +68,14 @@ object SystemVisualizer {
         private set
 
     private var overrideEmotionColors: IntArray? = null
+    private var savedGlyphBeforeEmotion: String? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val clearEmotionRunnable = Runnable {
         overrideEmotionColors = null
+        savedGlyphBeforeEmotion?.let {
+            activeAgentGlyph = it
+            savedGlyphBeforeEmotion = null
+        }
         listeners.forEach { it.onColorsChanged(currentAlbumColors) }
     }
 
@@ -1039,23 +1044,27 @@ object SystemVisualizer {
 
     fun pushEmotionColor(emoji: String) {
         val baseColor = when (emoji) {
-            "😡", "😠", "🤬", "🛑", "❗" -> Color.parseColor("#FF1744") // Red
-            "💙", "🧊", "❄️", "💧", "🔵" -> Color.parseColor("#00E5FF") // Cyan/Blue
-            "💚", "🌿", "🔋", "🤢", "🟢" -> Color.parseColor("#00E676") // Green
-            "💛", "☀️", "🌟", "⚡", "🟡" -> Color.parseColor("#FFEA00") // Yellow
-            "💜", "🔮", "😈", "☂️", "🟣" -> Color.parseColor("#D500F9") // Purple
-            "🩷", "🌸", "💕", "🧠" -> Color.parseColor("#F50057") // Pink
-            "🧡", "🔥", "🦊", "🎃", "🟠" -> Color.parseColor("#FF9100") // Orange
-            "🤍", "☁️", "👻", "💀", "⚪" -> Color.parseColor("#FFFFFF") // White
-            else -> Color.parseColor("#A78BFA") // Default Purple
+            "😡", "😠", "🤬", "🛑", "❗", "❤️", "💔", "🚨", "🚩" -> Color.parseColor("#FF1744") // Red
+            "💙", "🧊", "❄️", "💧", "🔵", "😭", "😢", "🥺", "🌊", "😅" -> Color.parseColor("#00E5FF") // Cyan/Blue
+            "💚", "🌿", "🔋", "🤢", "🟢", "✅", "🍀", "🦖" -> Color.parseColor("#00E676") // Green
+            "💛", "☀️", "🌟", "⚡", "🟡", "😂", "🤣", "😄", "😊", "😁", "😉", "🎉", "✨", "👋", "👍" -> Color.parseColor("#FFEA00") // Warm Yellow / Gold
+            "💜", "🔮", "😈", "☂️", "🟣", "👾", "🌌", "🦄" -> Color.parseColor("#D500F9") // Purple
+            "🩷", "🌸", "💕", "🧠", "🥰", "😍", "💖", "🫶" -> Color.parseColor("#F50057") // Pink
+            "🧡", "🔥", "🦊", "🎃", "🟠", "😎", "🤯", "💥", "☕", "🍻" -> Color.parseColor("#FF9100") // Orange
+            "🤍", "☁️", "👻", "💀", "⚪", "🤔", "👀", "🤨", "🙏" -> Color.parseColor("#E2E8F0") // Crisp Silver-White
+            else -> Color.parseColor("#8BB4F6") // GHOST Cobalt
         }
-        
+
+        if (savedGlyphBeforeEmotion == null) {
+            savedGlyphBeforeEmotion = activeAgentGlyph
+        }
+        activeAgentGlyph = emoji
         overrideEmotionColors = buildPaletteFromColor(baseColor)
         listeners.forEach { it.onColorsChanged(overrideEmotionColors) }
-        
-        // Revert to album art / app color after 2 seconds
+
+        // Revert avatar glyph and palette after 2.5 seconds
         handler.removeCallbacks(clearEmotionRunnable)
-        handler.postDelayed(clearEmotionRunnable, 2000)
+        handler.postDelayed(clearEmotionRunnable, 2500)
     }
 
     private fun colorFallback(index: Int): Int {
