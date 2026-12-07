@@ -630,18 +630,22 @@ class GhostAgent(
 
                     if (cleanToken.isEmpty()) return@streamResponse
 
-                    // Extract emoji for emotion visualizer (preserving full Unicode emoji, ZWJ, and VS16)
-                    val detectedEmoji = extractFirstEmoji(cleanToken)
-                    if (detectedEmoji != null) {
-                        callbacks?.onEmotionSignal(detectedEmoji)
-                    }
-
                     val snapshot = synchronized(responseBuffer) {
                         if (responseBuffer.isEmpty()) {
                             callbacks?.cancelThinking()
                         }
                         responseBuffer.append(cleanToken)
                         responseBuffer.toString()
+                    }
+
+                    val inMetaBlock = isInsideLeadingMetaBlock(snapshot)
+
+                    // Extract emoji for emotion visualizer only outside leaked telemetry/meta preambles
+                    if (!inMetaBlock) {
+                        val detectedEmoji = extractFirstEmoji(cleanToken)
+                        if (detectedEmoji != null) {
+                            callbacks?.onEmotionSignal(detectedEmoji)
+                        }
                     }
 
                     if (!isDream) {
@@ -653,66 +657,10 @@ class GhostAgent(
 
                         // Streaming sentence-by-sentence TTS for instant speech onset (~1.5s TTFT)
                         if (!isToolInvocation(responseBuffer)) {
-                            val trimmedBuf = responseBuffer.trimStart()
-                            val inContextBlock = (trimmedBuf.startsWith("[Context", ignoreCase = true) ||
-                                    trimmedBuf.startsWith("[Sensory", ignoreCase = true) ||
-                                    trimmedBuf.startsWith("[Telemetry", ignoreCase = true) ||
-                                    trimmedBuf.startsWith("[Perception", ignoreCase = true) ||
-                                    trimmedBuf.startsWith("[Intent", ignoreCase = true)) &&
-                                    !trimmedBuf.contains("[/", ignoreCase = true)
-
-                            if (inContextBlock) {
+                            if (inMetaBlock) {
                                 ttsSentenceBuffer.clear()
                             } else {
-                                ttsSentenceBuffer.append(cleanToken)
-                                val currentText = ttsSentenceBuffer.toString()
-
-                                if (!spokenAnyStreamingTts) {
-                                    // Ultra-fast speech onset (~3rd-5th token): trigger on first clause/punctuation or ~4 words (22+ chars)
-                                    val earlyPunct = Regex("""([.!?]+|[,:;\n—–-]+)(?:\s+|$)""").find(currentText)
-                                    if (earlyPunct != null) {
-                                        val cut = earlyPunct.range.first + earlyPunct.groupValues[1].length
-                                        val firstChunk = currentText.substring(0, cut).trim()
-                                        val rem = currentText.substring(earlyPunct.range.last + 1).trimStart()
-                                        val ttsChunk = cleanForTTS(firstChunk)
-                                        if (ttsChunk.isNotBlank()) {
-                                            callbacks?.speak(ttsChunk)
-                                            spokenAnyStreamingTts = true
-                                            ttsSentenceBuffer.clear()
-                                            ttsSentenceBuffer.append(rem)
-                                        }
-                                    } else if (currentText.length >= 22 && currentText.contains(" ")) {
-                                        val lastSpace = currentText.lastIndexOf(' ')
-                                        val firstChunk = currentText.substring(0, lastSpace).trim()
-                                        val rem = currentText.substring(lastSpace + 1).trimStart()
-                                        val ttsChunk = cleanForTTS(firstChunk)
-                                        if (ttsChunk.isNotBlank()) {
-                                            callbacks?.speak(ttsChunk)
-                                            spokenAnyStreamingTts = true
-                                            ttsSentenceBuffer.clear()
-                                            ttsSentenceBuffer.append(rem)
-                                        }
-                                    }
-                                } else {
-                                    // Subsequent chunks: stream at natural sentence boundaries
-                                    while (true) {
-                                        val textToScan = ttsSentenceBuffer.toString()
-                                        val match = sentenceBoundaryRegex.find(textToScan) ?: break
-                                        val punctuationEnd = match.range.first + match.groupValues[1].length
-                                        val sentence = textToScan.substring(0, punctuationEnd).trim()
-                                        val remainder = textToScan.substring(match.range.last + 1).trimStart()
-
-                                        val ttsChunk = cleanForTTS(sentence)
-                                        if (ttsChunk.isNotBlank()) {
-                                            callbacks?.speak(ttsChunk)
-                                            ttsSentenceBuffer.clear()
-                                            ttsSentenceBuffer.append(remainder)
-                                        } else {
-                                            ttsSentenceBuffer.clear()
-                                            ttsSentenceBuffer.append(remainder)
-                                        }
-                                    }
-                                }
+                                spokenAnyStreamingTts = feedStreamingTtsToken(cleanToken, ttsSentenceBuffer, spokenAnyStreamingTts)
                             }
                         }
                     }
@@ -990,6 +938,8 @@ class GhostAgent(
                 } else {
                     "Synthesize the findings from the tool result above concisely for the ${Constants.getUserTitle(context)}."
                 }
+                val contTtsBuffer = StringBuilder()
+                var contSpokenAny = false
                 try {
                     llmEngine.streamResponse(
                         prompt = continuationPrompt,
@@ -1001,22 +951,42 @@ class GhostAgent(
                                 .replace(Regex("<\\|[a-z_]+\\|?>"), "")
                                 .replace(Regex("<[a-z_]+\\|>"), "")
                             if (cleanCont.isNotEmpty()) {
-                                val detectedEmoji = extractFirstEmoji(cleanCont)
-                                if (detectedEmoji != null) {
-                                    callbacks?.onEmotionSignal(detectedEmoji)
-                                }
                                 continuationBuffer.append(cleanCont)
+                                val contSnap = continuationBuffer.toString()
+                                val contInMeta = isInsideLeadingMetaBlock(contSnap)
+                                if (!contInMeta) {
+                                    val detectedEmoji = extractFirstEmoji(cleanCont)
+                                    if (detectedEmoji != null) {
+                                        callbacks?.onEmotionSignal(detectedEmoji)
+                                    }
+                                }
                                 callbacks?.onMessageAdded(
-                                    wrapResponse(continuationBuffer.toString()),
+                                    wrapResponse(contSnap),
                                     isUser = false,
                                     isComplete = false
                                 )
+                                if (!isDream && !isToolInvocation(contSnap)) {
+                                    if (contInMeta) {
+                                        contTtsBuffer.clear()
+                                    } else {
+                                        contSpokenAny = feedStreamingTtsToken(cleanCont, contTtsBuffer, contSpokenAny)
+                                    }
+                                }
                             }
                         },
                         onComplete = {
+                            if (!isDream && !isToolInvocation(continuationBuffer)) {
+                                val leftover = cleanForTTS(contTtsBuffer.toString().trim())
+                                if (leftover.isNotBlank()) {
+                                    callbacks?.speak(leftover)
+                                    contSpokenAny = true
+                                    contTtsBuffer.clear()
+                                }
+                            }
                             Timber.i("GhostAgent: Tool continuation decode completed (${continuationBuffer.length} chars)")
                         },
                         onError = { err ->
+                            contTtsBuffer.clear()
                             Timber.w("GhostAgent: Continuation decode error: $err")
                         }
                     )
@@ -1027,7 +997,7 @@ class GhostAgent(
                 val contResult = continuationBuffer.toString().trim()
                 if (contResult.isNotBlank() && (contResult.length >= 10 || containsEmoji(contResult))) {
                     rawResponse = contResult
-                    spokenAnyStreamingTts = false
+                    spokenAnyStreamingTts = contSpokenAny
                 } else if (!lastExecutedToolResult.isNullOrBlank()) {
                     rawResponse = lastExecutedToolResult!!
                     spokenAnyStreamingTts = false
@@ -1091,6 +1061,8 @@ class GhostAgent(
 
                 // 2. Retry the inference once on the fresh clean conversation
                 val retryBuffer = StringBuilder()
+                val retryTtsBuffer = StringBuilder()
+                var retrySpokenAny = false
                 var retryError: String? = null
                 try {
                     llmEngine.streamResponse(
@@ -1103,22 +1075,42 @@ class GhostAgent(
                                 .replace(Regex("<\\|[a-z_]+\\|?>"), "")
                                 .replace(Regex("<[a-z_]+\\|>"), "")
                             if (cleanCont.isNotEmpty()) {
-                                val detectedEmoji = extractFirstEmoji(cleanCont)
-                                if (detectedEmoji != null) {
-                                    callbacks?.onEmotionSignal(detectedEmoji)
-                                }
                                 retryBuffer.append(cleanCont)
+                                val retrySnap = retryBuffer.toString()
+                                val retryInMeta = isInsideLeadingMetaBlock(retrySnap)
+                                if (!retryInMeta) {
+                                    val detectedEmoji = extractFirstEmoji(cleanCont)
+                                    if (detectedEmoji != null) {
+                                        callbacks?.onEmotionSignal(detectedEmoji)
+                                    }
+                                }
                                 callbacks?.onMessageAdded(
-                                    wrapResponse(retryBuffer.toString()),
+                                    wrapResponse(retrySnap),
                                     isUser = false,
                                     isComplete = false
                                 )
+                                if (!isDream && !isToolInvocation(retrySnap)) {
+                                    if (retryInMeta) {
+                                        retryTtsBuffer.clear()
+                                    } else {
+                                        retrySpokenAny = feedStreamingTtsToken(cleanCont, retryTtsBuffer, retrySpokenAny)
+                                    }
+                                }
                             }
                         },
                         onComplete = {
+                            if (!isDream && !isToolInvocation(retryBuffer)) {
+                                val leftover = cleanForTTS(retryTtsBuffer.toString().trim())
+                                if (leftover.isNotBlank()) {
+                                    callbacks?.speak(leftover)
+                                    retrySpokenAny = true
+                                    retryTtsBuffer.clear()
+                                }
+                            }
                             Timber.i("GhostAgent: Auto-recovery retry decode completed (${retryBuffer.length} chars)")
                         },
                         onError = { err ->
+                            retryTtsBuffer.clear()
                             retryError = err
                             Timber.w("GhostAgent: Auto-recovery retry error: $err")
                         }
@@ -1135,7 +1127,7 @@ class GhostAgent(
                 if (retryError == null && !retryStub && !retryEcho) {
                     Timber.i("✅ GhostAgent: Auto-recovery retry SUCCEEDED! User prompt preserved.")
                     cleanResponse = retryClean
-                    spokenAnyStreamingTts = false
+                    spokenAnyStreamingTts = retrySpokenAny
                 } else if (toolExecutedInCurrentTurn && !lastExecutedToolResult.isNullOrBlank()) {
                     cleanResponse = lastExecutedToolResult!!
                     spokenAnyStreamingTts = false
@@ -1819,6 +1811,100 @@ class GhostAgent(
     private fun getAssistantCallSign(): String = ContextManager.resolveDeviceCallSign(context)
 
     private fun getOperatorAvatar(): String = "Operator"
+
+    /**
+     * Returns true ONLY while the streaming output is still inside a leading leaked
+     * telemetry/context/intent header. Exits cleanly on `[/`, `]`, or a blank line so
+     * streaming TTS is never trapped silent for the rest of the turn.
+     */
+    private fun isInsideLeadingMetaBlock(buf: CharSequence): Boolean {
+        val trimmed = buf.toString().trimStart()
+        if (trimmed.isEmpty()) return false
+
+        // Multi-line [Context / [Live Sensory / [Telemetry / [Perception blocks
+        if (trimmed.startsWith("[Context", ignoreCase = true) ||
+            trimmed.startsWith("[Live Sensory", ignoreCase = true) ||
+            trimmed.startsWith("[Telemetry", ignoreCase = true) ||
+            trimmed.startsWith("[Perception", ignoreCase = true)) {
+            if (trimmed.contains("[/", ignoreCase = true)) return false
+            if (trimmed.contains("\n\n")) return false
+            return true
+        }
+
+        // Single-line [Sensory: ...] / [Intent Hints: ...] / [Operator action ...] headers
+        if (trimmed.startsWith("[Sensory", ignoreCase = true) ||
+            trimmed.startsWith("[Intent", ignoreCase = true) ||
+            trimmed.startsWith("[Operator action", ignoreCase = true)) {
+            if (trimmed.contains(']') || trimmed.contains('\n')) return false
+            return true
+        }
+
+        // Bare leading telemetry lines (e.g. "Battery: 35%\nThermals: ...") without bracket tags
+        val bareLineRegex = Regex("""^(?:Battery:|Thermals:|💡\s*\d|🌐\s*(?:WiFi|Mobile|Offline)|📐\s*(?:flat|upright|tilted|face|portrait|landscape)|⏱️\s*\d|📬\s*Active Notifications:)""")
+        val lines = trimmed.lines()
+        if (bareLineRegex.containsMatchIn(lines.first().trim())) {
+            val lastLine = lines.last().trim()
+            return lastLine.isEmpty() || bareLineRegex.containsMatchIn(lastLine)
+        }
+
+        return false
+    }
+
+    /**
+     * Feeds a streamed token into the sentence-buffered TTS queue for ~1.5s TTFT speech onset.
+     */
+    private fun feedStreamingTtsToken(
+        cleanToken: String,
+        ttsBuffer: StringBuilder,
+        alreadySpoken: Boolean
+    ): Boolean {
+        var spoken = alreadySpoken
+        ttsBuffer.append(cleanToken)
+        val currentText = ttsBuffer.toString()
+
+        if (!spoken) {
+            val earlyPunct = Regex("""([.!?]+|[,:;\n—–-]+)(?:\s+|$)""").find(currentText)
+            if (earlyPunct != null) {
+                val cut = earlyPunct.range.first + earlyPunct.groupValues[1].length
+                val firstChunk = currentText.substring(0, cut).trim()
+                val rem = currentText.substring(earlyPunct.range.last + 1).trimStart()
+                val ttsChunk = cleanForTTS(firstChunk)
+                if (ttsChunk.isNotBlank()) {
+                    callbacks?.speak(ttsChunk)
+                    spoken = true
+                    ttsBuffer.clear()
+                    ttsBuffer.append(rem)
+                }
+            } else if (currentText.length >= 22 && currentText.contains(" ")) {
+                val lastSpace = currentText.lastIndexOf(' ')
+                val firstChunk = currentText.substring(0, lastSpace).trim()
+                val rem = currentText.substring(lastSpace + 1).trimStart()
+                val ttsChunk = cleanForTTS(firstChunk)
+                if (ttsChunk.isNotBlank()) {
+                    callbacks?.speak(ttsChunk)
+                    spoken = true
+                    ttsBuffer.clear()
+                    ttsBuffer.append(rem)
+                }
+            }
+        } else {
+            while (true) {
+                val textToScan = ttsBuffer.toString()
+                val match = sentenceBoundaryRegex.find(textToScan) ?: break
+                val punctuationEnd = match.range.first + match.groupValues[1].length
+                val sentence = textToScan.substring(0, punctuationEnd).trim()
+                val remainder = textToScan.substring(match.range.last + 1).trimStart()
+
+                val ttsChunk = cleanForTTS(sentence)
+                if (ttsChunk.isNotBlank()) {
+                    callbacks?.speak(ttsChunk)
+                }
+                ttsBuffer.clear()
+                ttsBuffer.append(remainder)
+            }
+        }
+        return spoken
+    }
 
     /**
      * Detects KV-cache echo loops (e.g. repeated voice-message/timestamp envelopes)
