@@ -962,7 +962,7 @@ class GhostAgent(
                 cleanResponse == "I'" ||
                 isToolInvocation(cleanResponse) ||
                 isStallingPromise
-            if (toolExecutedInCurrentTurn && needsToolContinuation) {
+            if (toolExecutedInCurrentTurn && isKnowledgeRetrievalTool && needsToolContinuation) {
                 Timber.i("GhostAgent: Tool was executed ($lastExecutedToolName, knowledge=$isKnowledgeRetrievalTool). Running continuation decode pass...")
                 // Finalize any non-stub commentary from the prior ReAct step as its own bubble
                 // so the continuation streams as a separate async-chat message right below it.
@@ -1078,8 +1078,9 @@ class GhostAgent(
 
             // Expressive emoji-only or emoji-bearing short replies are NEVER stubs
             val isStub = (!containsEmoji(cleanResponse) && cleanResponse.length < 5) || cleanResponse == "I'" || cleanResponse.endsWith("]:")
-            if (streamError != null || (isStub && !toolExecutedInCurrentTurn)) {
-                Timber.w("GhostAgent: Stream error or stub detected (error=$streamError, stub=$isStub, response='$cleanResponse'). Attempting single-shot auto-recovery retry...")
+            val isEchoOrMeltdown = !isDream && detectEchoOrMeltdown(cleanResponse, message)
+            if (streamError != null || isEchoOrMeltdown || (isStub && !toolExecutedInCurrentTurn)) {
+                Timber.w("GhostAgent: Stream error, echo/meltdown, or stub detected (error=$streamError, echo=$isEchoOrMeltdown, stub=$isStub). Attempting single-shot auto-recovery retry...")
 
                 // 1. Force a clean conversation reset immediately
                 try {
@@ -1129,8 +1130,9 @@ class GhostAgent(
 
                 val retryClean = sanitizeAgentOutput(retryBuffer.toString())
                 val retryStub = (!containsEmoji(retryClean) && retryClean.length < 5) || retryClean == "I'" || retryClean.endsWith("]:")
+                val retryEcho = !isDream && detectEchoOrMeltdown(retryClean, message)
 
-                if (retryError == null && !retryStub) {
+                if (retryError == null && !retryStub && !retryEcho) {
                     Timber.i("✅ GhostAgent: Auto-recovery retry SUCCEEDED! User prompt preserved.")
                     cleanResponse = retryClean
                     spokenAnyStreamingTts = false
@@ -1818,6 +1820,42 @@ class GhostAgent(
 
     private fun getOperatorAvatar(): String = "Operator"
 
+    /**
+     * Detects KV-cache echo loops (e.g. repeated voice-message/timestamp envelopes)
+     * or verbatim user-message mirroring so GhostAgent can reset the poisoned conversation
+     * and retry cleanly before polluting conversation history.
+     */
+    private fun detectEchoOrMeltdown(response: String, userMessage: String): Boolean {
+        val clean = response.trim()
+        if (clean.isBlank()) return false
+
+        // 1. Leaked internal voice/envelope directives
+        if (clean.contains("operator has sent a voice message", ignoreCase = true) ||
+            clean.contains("[Operator action", ignoreCase = true) ||
+            clean.contains("I need a tool result to synthesize", ignoreCase = true)) {
+            return true
+        }
+
+        // 2. Repeated identical lines (3+ occurrences of the same non-trivial line)
+        val nonEmptyLines = clean.lines().map { it.trim() }.filter { it.length >= 8 }
+        if (nonEmptyLines.size >= 4) {
+            val maxRepeat = nonEmptyLines.groupingBy { it.lowercase(Locale.ROOT) }.eachCount().values.maxOrNull() ?: 0
+            if (maxRepeat >= 3) return true
+        }
+
+        // 3. Verbatim mirror of a non-trivial user message (>75% word overlap, similar length)
+        val cleanUser = userMessage.trim()
+        if (cleanUser.length >= 30 && clean.length in (cleanUser.length / 2)..((cleanUser.length * 1.45).toInt())) {
+            val normResp = clean.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9\s]"""), " ")
+            val normUser = cleanUser.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9\s]"""), " ")
+            if (SessionMemoryCompactor.wordOverlapRatio(normResp, normUser) >= 0.75) {
+                return true
+            }
+        }
+
+        return false
+    }
+
     fun sanitizeAgentOutput(raw: String): String {
         var text = raw
         // 1. Strip thought channels (completed or trailing)
@@ -1832,8 +1870,10 @@ class GhostAgent(
         // 3. Strip any full [Context: ...] ... [/Context] blocks anywhere in text
         text = text.replace(Regex("""\[(?:Context|Live Sensory Grounding|Sensory Grounding|Telemetry|Perception|Intent Hints):?[\s\S]*?\[/(?:Context|Live Sensory Grounding|Sensory Grounding|Telemetry|Perception|Intent Hints)\]\s*""", RegexOption.IGNORE_CASE), "")
 
-        // 4. Strip any standalone opening or closing context/telemetry/perception/response tags
-        text = text.replace(Regex("""\[/?(?:Context|Live Sensory Grounding|Sensory Grounding|Telemetry|Perception|Intent Hints|Internal hardware perception|Internal perception|Response)(?::[^\]]*)?\]\s*""", RegexOption.IGNORE_CASE), "")
+        // 4. Strip any standalone opening or closing context/telemetry/perception/sensory/response tags
+        text = text.replace(Regex("""\[/?(?:Context|Live Sensory Grounding|Sensory Grounding|Sensory|Telemetry|Perception|Intent Hints|Internal hardware perception|Internal perception|Operator action|Response)(?:[:\s—-][^\]]*)?\]\s*""", RegexOption.IGNORE_CASE), "")
+        // 4a. Strip unclosed leading bracketed meta-lines (e.g. "[Intent Hints: Operator is concerned...\n\n")
+        text = text.replace(Regex("""^(?:\[(?:Intent Hints|Context|Sensory|Telemetry|Operator action)[^\n]*\n+)+""", RegexOption.IGNORE_CASE), "")
 
         // 4b. Strip raw LiteRT tool-response echoes (e.g. "response:peer{...}") if leaked into reply text
         text = text.replace(Regex("""^response:[a-zA-Z0-9_]+\{[^}]*\}\s*""", RegexOption.IGNORE_CASE), "")
