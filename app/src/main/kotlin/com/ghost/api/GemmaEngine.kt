@@ -41,7 +41,6 @@ class GemmaEngine(private val context: Context) : LlmBackend {
     @Volatile private var pendingCloseConversation: Conversation? = null
     private val sessionMutex = Mutex()
 
-    @Volatile private var isResetting = false
     private var toolSets: List<ToolSet> = emptyList()
     private val isBusy = java.util.concurrent.atomic.AtomicBoolean(false)
 
@@ -252,7 +251,7 @@ class GemmaEngine(private val context: Context) : LlmBackend {
         val streamSignal = CompletableDeferred<Unit>()
         val callbackFinished = CompletableDeferred<Unit>()
         val isAborted = java.util.concurrent.atomic.AtomicBoolean(false)
-        val deferCloseToCallback = java.util.concurrent.atomic.AtomicBoolean(false)
+        val detachedByWatchdog = java.util.concurrent.atomic.AtomicBoolean(false)
         val isLoopDetected = java.util.concurrent.atomic.AtomicBoolean(false)
         val needsConversationReset = java.util.concurrent.atomic.AtomicBoolean(false)
         val pendingStreamError = java.util.concurrent.atomic.AtomicReference<String?>(null)
@@ -353,13 +352,11 @@ class GemmaEngine(private val context: Context) : LlmBackend {
                                 onComplete(truncateRepetition(fullResponse))
                             }
                         } finally {
-                            if (deferCloseToCallback.get()) {
+                            if (detachedByWatchdog.get()) {
+                                // Watchdog already detached `conversation` and cleared `isBusy` — only queue
+                                // the finished native handle for safe disposal without touching `isBusy`.
                                 pendingCloseConversation = activeConv
-                                if (conversation === activeConv) {
-                                    conversation = null
-                                }
-                                isBusy.set(false)
-                                Timber.i("GemmaEngine: Late native worker finished (onDone); queued conversation for safe disposal.")
+                                Timber.i("GemmaEngine: Late native worker finished (onDone); queued detached conversation for safe disposal.")
                             }
                             callbackFinished.complete(Unit)
                             streamSignal.complete(Unit)
@@ -376,13 +373,9 @@ class GemmaEngine(private val context: Context) : LlmBackend {
                                 pendingStreamError.set(errMsg)
                             }
                         } finally {
-                            if (deferCloseToCallback.get()) {
+                            if (detachedByWatchdog.get()) {
                                 pendingCloseConversation = activeConv
-                                if (conversation === activeConv) {
-                                    conversation = null
-                                }
-                                isBusy.set(false)
-                                Timber.i("GemmaEngine: Late native worker finished (onError); queued conversation for safe disposal.")
+                                Timber.i("GemmaEngine: Late native worker finished (onError); queued detached conversation for safe disposal.")
                             }
                             callbackFinished.complete(Unit)
                             streamSignal.complete(Unit)
@@ -401,11 +394,9 @@ class GemmaEngine(private val context: Context) : LlmBackend {
                         callbackFinished.await()
                         true
                     } ?: false
-                    if (!exited) {
-                        deferCloseToCallback.set(true)
-                        if (callbackFinished.isCompleted) {
-                            deferCloseToCallback.set(false)
-                        }
+                    if (!exited && !callbackFinished.isCompleted) {
+                        detachedByWatchdog.set(true)
+                        Timber.e("GemmaEngine: Native worker still active 3s after loop-detect cancelProcess(); watchdog detaching conversation without native close() and clearing isBusy.")
                     }
                     val truncated = truncateRepetition(fullResponse)
                     onComplete(truncated)
@@ -427,13 +418,9 @@ class GemmaEngine(private val context: Context) : LlmBackend {
                     callbackFinished.await()
                     true
                 } ?: false
-                if (!exited) {
-                    deferCloseToCallback.set(true)
-                    if (callbackFinished.isCompleted) {
-                        deferCloseToCallback.set(false)
-                    } else {
-                        Timber.e("GemmaEngine: Native worker thread still active 3s after timeout cancelProcess(); deferring Conversation.close() until worker exits to prevent SIGSEGV.")
-                    }
+                if (!exited && !callbackFinished.isCompleted) {
+                    detachedByWatchdog.set(true)
+                    Timber.e("GemmaEngine: Native worker still active 3s after timeout cancelProcess(); watchdog detaching conversation without native close() and clearing isBusy to prevent permanent wedge.")
                 }
                 onError("Inference timed out after 45s.")
             } catch (ce: kotlinx.coroutines.CancellationException) {
@@ -450,54 +437,56 @@ class GemmaEngine(private val context: Context) : LlmBackend {
                         callbackFinished.await()
                         true
                     } ?: false
-                    if (!exited) {
-                        deferCloseToCallback.set(true)
-                        if (callbackFinished.isCompleted) {
-                            deferCloseToCallback.set(false)
-                        } else {
-                            Timber.e("GemmaEngine: Native worker thread still active 3s after cancellation; deferring Conversation.close() until worker exits to prevent SIGSEGV.")
-                        }
+                    if (!exited && !callbackFinished.isCompleted) {
+                        detachedByWatchdog.set(true)
+                        Timber.e("GemmaEngine: Native worker still active 3s after cancellation; watchdog detaching conversation without native close() and clearing isBusy.")
                     }
                 }
                 throw ce
             }
         } finally {
             kotlinx.coroutines.withContext(kotlinx.coroutines.NonCancellable) {
-                if (!deferCloseToCallback.get()) {
-                    if (needsConversationReset.get() && callbackFinished.isCompleted) {
-                        // Brief yield so the JNI callback frame finishes returning to C++ before native close()
-                        kotlinx.coroutines.delay(15)
-                        sessionMutex.withLock {
-                            disposePendingConversationLocked()
-                            try {
-                                activeConv.close()
-                            } catch (e: Exception) {
-                                Timber.w(e, "Failed to close conversation during reset")
-                            }
-                            if (conversation === activeConv) {
-                                conversation = null
-                            }
-                            if (isLoopDetected.get()) {
-                                val eng = engine
-                                if (eng != null) {
-                                    try {
-                                        val resetConfig = ConversationConfig(
-                                            samplerConfig = samplerConfig,
-                                            systemInstruction = if (lastSystemPrompt.isNotBlank()) Contents.of(lastSystemPrompt) else null,
-                                            tools = toolSets.map { tool(it) }
-                                        )
-                                        conversation = eng.createConversation(resetConfig)
-                                        Timber.i("Recreated clean conversation after loop detection.")
-                                    } catch (e: Exception) {
-                                        Timber.w(e, "Error recreating conversation on loop detect")
-                                        conversation = null
-                                    }
+                if (needsConversationReset.get() && (detachedByWatchdog.get() || !callbackFinished.isCompleted)) {
+                    // Post-cancel watchdog: worker is wedged in JNI after 3s. Detach the local reference
+                    // WITHOUT calling native close() (avoids UAF/SIGSEGV) so the next turn can spin up a fresh session.
+                    sessionMutex.withLock {
+                        if (conversation === activeConv) {
+                            conversation = null
+                        }
+                    }
+                } else if (needsConversationReset.get() && callbackFinished.isCompleted) {
+                    // Brief yield so the JNI callback frame finishes returning to C++ before native close()
+                    kotlinx.coroutines.delay(15)
+                    sessionMutex.withLock {
+                        disposePendingConversationLocked()
+                        try {
+                            activeConv.close()
+                        } catch (e: Exception) {
+                            Timber.w(e, "Failed to close conversation during reset")
+                        }
+                        if (conversation === activeConv) {
+                            conversation = null
+                        }
+                        if (isLoopDetected.get()) {
+                            val eng = engine
+                            if (eng != null) {
+                                try {
+                                    val resetConfig = ConversationConfig(
+                                        samplerConfig = samplerConfig,
+                                        systemInstruction = if (lastSystemPrompt.isNotBlank()) Contents.of(lastSystemPrompt) else null,
+                                        tools = toolSets.map { tool(it) }
+                                    )
+                                    conversation = eng.createConversation(resetConfig)
+                                    Timber.i("Recreated clean conversation after loop detection.")
+                                } catch (e: Exception) {
+                                    Timber.w(e, "Error recreating conversation on loop detect")
+                                    conversation = null
                                 }
                             }
                         }
                     }
-                    isBusy.set(false)
                 }
+                isBusy.set(false)
                 if (!streamSignal.isCompleted) streamSignal.complete(Unit)
             }
         }
@@ -506,7 +495,7 @@ class GemmaEngine(private val context: Context) : LlmBackend {
 
 
     @OptIn(ExperimentalApi::class)
-    override suspend fun softReset(systemPrompt: String, newToolSets: List<ToolSet>?, initialMessages: List<com.google.ai.edge.litertlm.Message>?) {
+    override suspend fun softReset(systemPrompt: String, newToolSets: List<ToolSet>?) {
         lastSystemPrompt = systemPrompt
         if (newToolSets != null) {
             this.toolSets = newToolSets
@@ -652,6 +641,9 @@ class GemmaEngine(private val context: Context) : LlmBackend {
                         throw e
                     }
                 } finally {
+                    // Intentionally leave `conversation = null` on exit: LiteRT-LM allows only one active
+                    // Conversation per Engine, and eagerly rebuilding the main system-prompt KV cache after
+                    // an idle background one-shot wastes RAM/compute. `streamResponse` lazily recreates it.
                     isBusy.set(false)
                 }
             }
