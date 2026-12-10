@@ -21,12 +21,12 @@
 **GHOST** is an offline, on-device AI harness for Android powered by **Google Gemma 4** via `LiteRT-LM`.  
 Instead of wrapping a cloud chatbot in a WebView, GHOST wires a local multimodal model directly into your phone's sensors, notifications, audio, files, radial overlay, and smartwatch replies — running air-gapped on your own silicon with zero subscriptions or telemetry.
 
-> *"It only affects computers, remember? And I am a motherfucking ghost."*  
-> — **Alpha, Red vs. Blue**
-
 ---
 
 <img width="1350" height="760" alt="92a828ce-feee-4a3c-a7d9-06c7f93b807c" src="https://github.com/user-attachments/assets/7f49edaf-8afb-4de6-b48e-1c9fd171365c" />
+
+> *"It only affects computers, remember? And I am a motherfucking ghost."*  
+> — **Alpha, Red vs. Blue**
 
 ---
 
