@@ -57,6 +57,11 @@ class MCPServer(
             "phoneNumber" to ParameterSpec("string", "Recipient phone number"),
             "message"     to ParameterSpec("string", "Draft SMS text", required = false)
         )),
+        "send_email"      to ToolDefinition("send_email", "Open email composer pre-filled with recipient, subject, and body (user taps Send)", mapOf(
+            "extra_email"   to ParameterSpec("string", "Recipient email address"),
+            "extra_subject" to ParameterSpec("string", "Email subject", required = false),
+            "extra_text"    to ParameterSpec("string", "Email body", required = false)
+        )),
         "clipboard"       to ToolDefinition("clipboard", "Read ('get') or copy ('set') device clipboard text", mapOf(
             "action" to ParameterSpec("string", "get or set", required = false),
             "text"   to ParameterSpec("string", "Text to copy when action is set", required = false)
@@ -108,6 +113,7 @@ class MCPServer(
         "type"            to ToolDefinition("type", "Type text into the focused editable UI element (requires confirmation)", mapOf("text" to ParameterSpec("string", "Text to type"))),
         "scroll"          to ToolDefinition("scroll", "Scroll the screen", mapOf("direction" to ParameterSpec("string", "UP, DOWN, LEFT, or RIGHT"))),
         "navigate"        to ToolDefinition("navigate", "Android system navigation", mapOf("action" to ParameterSpec("string", "BACK, HOME, RECENTS, or NOTIFICATIONS"))),
+        "take_screenshot" to ToolDefinition("take_screenshot", "Take a screenshot via Android Accessibility Service", emptyMap()),
 
         // Memory
         "remember"        to ToolDefinition("remember", "Store a memory", mapOf(
@@ -227,6 +233,19 @@ class MCPServer(
                     val msg = params["message"]?.toString() ?: params["body"]?.toString() ?: ""
                     val res = systemTools.draft_sms(number, msg)
                     ToolResult(res["result"] == "success", res["message"] ?: "")
+                }
+                "send_email" -> {
+                    val ok = com.ghost.api.logic.IntentHandler.handleAction(context, "send_email", org.json.JSONObject(params).toString())
+                    ToolResult(ok, if (ok) "Email composer opened." else "", if (ok) null else "Failed to open email composer")
+                }
+                "take_screenshot" -> {
+                    val a11y = GemmaAccessibilityService.instance
+                    if (a11y != null && android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.P) {
+                        val ok = a11y.performGlobalAction(android.accessibilityservice.AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT)
+                        ToolResult(ok, if (ok) "Screenshot captured." else "", if (ok) null else "Screenshot action failed")
+                    } else {
+                        ToolResult(false, "", "Accessibility Service not connected; cannot take screenshot")
+                    }
                 }
                 "clipboard" -> {
                     val action = params["action"]?.toString() ?: "get"

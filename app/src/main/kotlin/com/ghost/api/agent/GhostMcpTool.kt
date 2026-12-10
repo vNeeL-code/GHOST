@@ -115,6 +115,7 @@ class GhostMcpTool(
         return if (rawInstructions != null) {
             val instructions = rawInstructions.take(1400)
             com.ghost.api.GemmaService.instance?.recordToolOutput(instructions.length)
+            onToolExecuted?.invoke("load_skill", skill, instructions)
             Timber.i("Skill loaded: $skill (${instructions.length} chars)")
             mapOf("result" to "success", "instructions" to instructions)
         } else {
@@ -325,7 +326,7 @@ class GhostMcpTool(
         val ghostMcpTools = setOf(
             "timer", "alarm", "flashlight", "app", "open_app", "media", "calendar",
             "read_calendar", "search", "recall", "remember", "click", "scroll",
-            "navigate", "take_screenshot", "bash", "type"
+            "navigate", "take_screenshot", "send_email", "type"
         )
         if (normalized in ghostMcpTools) {
             return executeMcpAction(normalized, parameters)
@@ -440,7 +441,7 @@ class GhostMcpTool(
             } catch (e: Exception) {
                 Timber.w(e, "GhostMcpTool: Failed to parse JSON parameters, attempting raw key-value recovery")
                 val inner = trimmed.removePrefix("{").removeSuffix("}").trim()
-                val recovered = parseRawToolArgs(inner)
+                val recovered = parseRawToolArgs(inner, knownParamKeysFor(toolName))
                 if (recovered.isNotEmpty()) {
                     Timber.i("GhostMcpTool: Successfully recovered ${recovered.size} parameters from unquoted syntax")
                     return recovered
@@ -451,7 +452,7 @@ class GhostMcpTool(
             !trimmed.startsWith("https://", ignoreCase = true) &&
             !Regex("""^\d{1,2}:\d{2}(?::\d{2})?(?:\s*[aApP][mM])?$""").matches(trimmed)
         ) {
-            val recovered = parseRawToolArgs(trimmed)
+            val recovered = parseRawToolArgs(trimmed, knownParamKeysFor(toolName))
             if (recovered.isNotEmpty()) {
                 Timber.i("GhostMcpTool: Successfully parsed ${recovered.size} unbracketed parameters for $toolName")
                 return recovered
@@ -490,42 +491,75 @@ class GhostMcpTool(
         }
     }
 
+    private fun knownParamKeysFor(toolName: String): Set<String> {
+        val normalized = toolName.trim().lowercase()
+        val registryKeys = mcpServer.getTools().entries
+            .firstOrNull { it.key.equals(normalized, ignoreCase = true) }
+            ?.value?.parameters?.keys ?: emptySet()
+        val aliasKeys = when (normalized) {
+            "load_skill", "loadskill" -> setOf("skill", "name", "input")
+            "run_js", "runjs" -> setOf("skillName", "skill", "name", "scriptName", "script", "data")
+            "run_intent", "runintent" -> setOf("intent", "action", "parameters")
+            "save_skill", "saveskill" -> setOf("name", "description", "instructions", "content")
+            "alarm" -> setOf("hour", "minutes", "minute", "min", "label", "input")
+            "timer" -> setOf("seconds", "second", "sec", "duration", "label", "input")
+            "dial", "draft_sms" -> setOf("phoneNumber", "number", "message", "body")
+            "calculate" -> setOf("expression", "input")
+            "read_file_text" -> setOf("filePath", "startOffset", "page", "startLine")
+            "list_files" -> setOf("target", "folder", "extension", "limit")
+            "consult_peer", "consultpeer" -> setOf("peer", "prompt", "query")
+            "cancel_task", "canceltask", "unschedule_task", "remove_task" -> setOf("target", "id", "title")
+            "volume" -> setOf("stream", "level", "volume", "action", "mode")
+            else -> emptySet()
+        }
+        return (registryKeys + aliasKeys).map { it.lowercase() }.toSet()
+    }
+
     /**
      * Auto-heals malformed/unquoted tool call arguments (e.g. `{hour: 18, label: Debug GHOST}` or `hour = 20, minutes = 0`)
-     * when standard JSON parsers fail.
+     * when standard JSON parsers fail, anchored to each tool's known parameter keys so free text
+     * containing colons (e.g. `"Debug: test"`) never splits into phantom parameters.
      */
-    private fun parseRawToolArgs(rawArgs: String): MutableMap<String, Any> {
-        val params = mutableMapOf<String, Any>()
-        if (rawArgs.isBlank()) return params
+    private fun parseRawToolArgs(rawArgs: String, allowedKeys: Set<String>): MutableMap<String, Any> {
+        return parseRawToolArgsForKeys(rawArgs, allowedKeys)
+    }
 
-        // Anchor keys to start/delimiter and never split URL schemes (https://)
-        val keyPattern = Regex("""(?:^|[\s,{])([a-zA-Z0-9_]+)\s*[:=]\s*(?!//)""")
-        val matches = keyPattern.findAll(rawArgs).toList()
+    companion object {
+        internal fun parseRawToolArgsForKeys(rawArgs: String, allowedKeys: Set<String>): MutableMap<String, Any> {
+            val params = mutableMapOf<String, Any>()
+            if (rawArgs.isBlank() || allowedKeys.isEmpty()) return params
 
-        for (i in matches.indices) {
-            val key = matches[i].groupValues[1]
-            val startIndex = matches[i].range.last + 1
-            val endIndex = if (i + 1 < matches.size) {
-                val nextKeyStart = matches[i + 1].range.first
-                var end = nextKeyStart
-                while (end > startIndex && (rawArgs[end - 1] == ',' || rawArgs[end - 1].isWhitespace())) {
-                    end--
+            // Anchor keys to start/delimiter, never split URL schemes (https://), and keep only known tool keys
+            val keyPattern = Regex("""(?:^|[\s,{])([a-zA-Z0-9_]+)\s*[:=]\s*(?!//)""")
+            val matches = keyPattern.findAll(rawArgs)
+                .filter { it.groupValues[1].lowercase() in allowedKeys }
+                .toList()
+
+            for (i in matches.indices) {
+                val key = matches[i].groupValues[1]
+                val startIndex = matches[i].range.last + 1
+                val endIndex = if (i + 1 < matches.size) {
+                    val nextKeyStart = matches[i + 1].range.first
+                    var end = nextKeyStart
+                    while (end > startIndex && (rawArgs[end - 1] == ',' || rawArgs[end - 1].isWhitespace())) {
+                        end--
+                    }
+                    end
+                } else {
+                    rawArgs.length
                 }
-                end
-            } else {
-                rawArgs.length
-            }
 
-            var value = rawArgs.substring(startIndex, endIndex).trim()
-            value = value.trim('"', '\'', ' ', ',')
-            // Attempt to preserve integer types for numeric parameters
-            val intVal = value.toIntOrNull()
-            if (intVal != null) {
-                params[key] = intVal
-            } else {
-                params[key] = value
+                var value = rawArgs.substring(startIndex, endIndex).trim()
+                value = value.trim('"', '\'', ' ', ',')
+                // Attempt to preserve integer types for numeric parameters
+                val intVal = value.toIntOrNull()
+                if (intVal != null) {
+                    params[key] = intVal
+                } else {
+                    params[key] = value
+                }
             }
+            return params
         }
-        return params
     }
 }

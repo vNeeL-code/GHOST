@@ -11,38 +11,21 @@ import android.os.Build
 import com.ghost.api.Constants
 import com.ghost.api.GemmaService
 import com.ghost.api.ModelDownloader
-import com.ghost.api.agent.GhostAgent
 import com.ghost.api.hardware.HardwarePropertiesManager
 import com.ghost.api.hardware.SensorFusionManager
 import com.ghost.api.ui.NotificationActionReceiver
-import kotlinx.coroutines.CompletableDeferred
 import timber.log.Timber
-import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Extracted from `GemmaService.kt` (`DOC-3`):
  * Manages foreground service status notifications, telemetry expansion cards,
- * animated ASCII/emoji status bar screensavers, and interactive tool-confirmation notifications.
+ * and animated ASCII/emoji status bar screensavers.
  */
 class GhostForegroundNotificationController(
     private val context: Context,
     private val channelId: String = Constants.CHANNEL_ID_SERVICE,
     private val notificationId: Int = Constants.NOTIFICATION_ID_SERVICE
 ) {
-    data class ConfirmationData(
-        val params: Map<String, Any?>,
-        val originalResponse: String,
-        val responseChannel: CompletableDeferred<String>
-    )
-
-    companion object {
-        val pendingConfirmations = ConcurrentHashMap<String, ConfirmationData>()
-
-        fun clearConfirmation(toolName: String) {
-            pendingConfirmations.remove(toolName)
-        }
-    }
-
     var currentAnimationFrame: String = "✦✧✧✧✧✧✧✧✧✧✧✧"
         private set
 
@@ -277,51 +260,5 @@ class GhostForegroundNotificationController(
         builder.addAction(replyAction)
 
         return builder.build()
-    }
-
-    fun showConfirmationNotification(event: GhostAgent.AgentEvent.ConfirmationRequired) {
-        pendingConfirmations[event.toolName] = ConfirmationData(
-            event.toolParams,
-            event.originalResponse,
-            event.responseChannel
-        )
-
-        val confirmIntent = Intent(context, NotificationActionReceiver::class.java).apply {
-            action = "com.ghost.api.ACTION_CONFIRM_TOOL"
-            putExtra("toolName", event.toolName)
-        }
-        val denyIntent = Intent(context, NotificationActionReceiver::class.java).apply {
-            action = "com.ghost.api.ACTION_DENY_TOOL"
-            putExtra("toolName", event.toolName)
-        }
-
-        val confirmPending = PendingIntent.getBroadcast(
-            context, 100, confirmIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-        val denyPending = PendingIntent.getBroadcast(
-            context, 101, denyIntent, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-        )
-
-        val builder = Notification.Builder(context, channelId)
-            .setSmallIcon(android.R.drawable.ic_dialog_alert)
-            .setContentTitle("\uD83D\uDEE1\uFE0F Confirm Action")
-            .setContentText("Allow Gemma to use ${event.toolName}?")
-            .setStyle(
-                Notification.BigTextStyle().bigText(
-                    "Tool: ${event.toolName}\nParams: ${event.toolParams}\n\nRisky action detected. Do you approve?"
-                )
-            )
-            .setOngoing(true)
-            .setCategory(Notification.CATEGORY_CALL)
-            .addAction(Notification.Action.Builder(null, "✅ ALLOW", confirmPending).build())
-            .addAction(Notification.Action.Builder(null, "❌ DENY", denyPending).build())
-
-        try {
-            // Dedicated ID so the 2.5s foreground status animation loop never overwrites ALLOW/DENY buttons
-            val confirmNotificationId = notificationId + 100
-            context.getSystemService(NotificationManager::class.java)?.notify(confirmNotificationId, builder.build())
-        } catch (e: Exception) {
-            Timber.w(e, "Failed to post tool confirmation notification")
-        }
     }
 }

@@ -12,7 +12,6 @@ interface AgentPlatformCallbacks {
     fun onThoughtComplete(thought: String)
     fun onEmotionSignal(emoji: String)
     fun updateNotification(text: String)
-    fun showConfirmation(toolName: String, params: Map<String, Any?>, description: String)
     fun speak(text: String)
     fun stopSpeaking()
     fun storeConversationTurn(

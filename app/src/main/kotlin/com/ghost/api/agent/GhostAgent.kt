@@ -41,23 +41,6 @@ class GhostAgent(
     private val mcpTool: GhostMcpTool,
     private val callbacks: AgentPlatformCallbacks? = null
 ) {
-    sealed class AgentEvent {
-        data class ConfirmationRequired(
-            val toolName: String,
-            val toolParams: Map<String, Any?>,
-            val originalResponse: String,
-            val responseChannel: CompletableDeferred<String>
-        ) : AgentEvent()
-
-        data class ConfirmationResult(
-            val toolName: String,
-            val params: Map<String, Any?>,
-            val isApproved: Boolean,
-            val originalResponse: String,
-            val responseChannel: CompletableDeferred<String>
-        ) : AgentEvent()
-    }
-
     enum class SystemEventType {
         THERMAL_THROTTLE,
         THERMAL_CRITICAL,
@@ -81,8 +64,6 @@ class GhostAgent(
 
     @Volatile var isReady: Boolean = false
         private set
-
-    var onConfirmationRequest: ((AgentEvent.ConfirmationRequired) -> Unit)? = null
 
     private val _conversationHistory = java.util.Collections.synchronizedList(mutableListOf<AgentMessage>())
     val conversationHistory: List<AgentMessage>
@@ -281,34 +262,6 @@ class GhostAgent(
                     }
                 }
             }
-        }
-    }
-
-    private fun getSanitizedRecentMessages(maxTurns: Int = 2): List<com.google.ai.edge.litertlm.Message> {
-        return synchronized(_conversationHistory) {
-            val list = mutableListOf<com.google.ai.edge.litertlm.Message>()
-            val candidates = _conversationHistory.takeLast(maxTurns * 2)
-            var expectedRole = "user"
-            for (msg in candidates) {
-                val rawContent = msg.content.trim()
-                val clean = if (msg.role == "assistant") sanitizeAgentOutput(rawContent) else rawContent
-                if (clean.isBlank()) continue
-                val role = if (msg.role == "user") "user" else if (msg.role == "assistant") "model" else continue
-                if (role == expectedRole) {
-                    if (role == "user") {
-                        list.add(com.google.ai.edge.litertlm.Message.user(clean))
-                        expectedRole = "model"
-                    } else {
-                        list.add(com.google.ai.edge.litertlm.Message.model(clean))
-                        expectedRole = "user"
-                    }
-                }
-            }
-            // Must end on model so the conversation engine is ready for the incoming user prompt
-            while (list.isNotEmpty() && expectedRole == "model") {
-                list.removeAt(list.size - 1)
-            }
-            list
         }
     }
 
@@ -693,7 +646,6 @@ class GhostAgent(
                 rawResponse.contains("runMcpTool") ||
                 rawResponse.contains("run_js") ||
                 rawResponse.contains("load_skill") ||
-                rawResponse.contains("run_intent") ||
                 rawResponse.contains("consult_peer") ||
                 rawResponse.contains("consultpeer") ||
                 rawResponse.contains("set_alarm(") || rawResponse.contains("set_alarm{") ||
@@ -901,6 +853,9 @@ class GhostAgent(
                 "recall", "read_diary", "read_calendar",
                 "search_files", "list_files", "search_document", "search_wiki", "read_file_text"
             )
+            // Bounded 2nd pass ONLY when the first tool call was load_skill (enables load_skill -> run_js / skill action
+            // while keeping single-tool-per-turn enforced for all other tools).
+            val isLoadedSkillPass = lastExecutedToolName?.lowercase(Locale.ROOT) in setOf("load_skill", "loadskill")
             val isStallingPromise = isKnowledgeRetrievalTool && cleanResponse.length < 220 &&
                 Regex(
                     """\b(pulling up|let me check|i'?ll (?:give|pull|check|grab|look|fetch|find)|i'?m (?:on it|checking|searching|looking up|fetching|grabbing)|searching for|looking up|fetching|one moment|hold on|give me a (?:sec|second|moment))\b""",
@@ -910,8 +865,8 @@ class GhostAgent(
                 cleanResponse == "I'" ||
                 isToolInvocation(cleanResponse) ||
                 isStallingPromise
-            if (toolExecutedInCurrentTurn && isKnowledgeRetrievalTool && needsToolContinuation) {
-                Timber.i("GhostAgent: Tool was executed ($lastExecutedToolName, knowledge=$isKnowledgeRetrievalTool). Running continuation decode pass...")
+            if (toolExecutedInCurrentTurn && ((isKnowledgeRetrievalTool && needsToolContinuation) || isLoadedSkillPass)) {
+                Timber.i("GhostAgent: Tool was executed ($lastExecutedToolName, knowledge=$isKnowledgeRetrievalTool, loadedSkill=$isLoadedSkillPass). Running continuation decode pass...")
                 // Finalize any non-stub commentary from the prior ReAct step as its own bubble
                 // so the continuation streams as a separate async-chat message right below it.
                 if (!isDream && cleanResponse.isNotBlank() && !isToolInvocation(cleanResponse) &&
@@ -931,12 +886,17 @@ class GhostAgent(
                 }
                 val continuationBuffer = StringBuilder()
                 val toolData = lastExecutedToolResult?.takeIf { it.isNotBlank() }
-                val continuationPrompt = if (toolData != null && isKnowledgeRetrievalTool) {
-                    "[Information Retrieved via $lastExecutedToolName]:\n$toolData\n\n" +
-                    "Read the information above and use it as your own knowledge to answer the ${Constants.getUserTitle(context)} directly and naturally in your own voice. " +
-                    "Do not say you are waiting for a response or that you sent a query—you already have the findings right here."
-                } else {
-                    "Synthesize the findings from the tool result above concisely for the ${Constants.getUserTitle(context)}."
+                val continuationPrompt = when {
+                    toolData != null && isLoadedSkillPass ->
+                        "[Skill Instructions Loaded via $lastExecutedToolName]:\n$toolData\n\n" +
+                        "Follow the loaded skill instructions above to complete the ${Constants.getUserTitle(context)}'s request now " +
+                        "(invoke the required tool such as `run_js` if specified) and reply concisely in your own voice."
+                    toolData != null && isKnowledgeRetrievalTool ->
+                        "[Information Retrieved via $lastExecutedToolName]:\n$toolData\n\n" +
+                        "Read the information above and use it as your own knowledge to answer the ${Constants.getUserTitle(context)} directly and naturally in your own voice. " +
+                        "Do not say you are waiting for a response or that you sent a query—you already have the findings right here."
+                    else ->
+                        "Synthesize the findings from the tool result above concisely for the ${Constants.getUserTitle(context)}."
                 }
                 val contTtsBuffer = StringBuilder()
                 var contSpokenAny = false
@@ -994,7 +954,20 @@ class GhostAgent(
                     Timber.w(e, "Continuation decode exception")
                 }
 
-                val contResult = continuationBuffer.toString().trim()
+                var contResult = continuationBuffer.toString().trim()
+                if (isLoadedSkillPass && contResult.isNotBlank()) {
+                    val contHasToolCall = contResult.contains("call:") ||
+                        contResult.contains("run_js") ||
+                        contResult.contains("execute_command") ||
+                        contResult.contains("execute_action") ||
+                        contResult.contains("runMcpTool")
+                    if (contHasToolCall) {
+                        val recoveredSkillExec = tryExecuteFallbackTool(contResult)
+                        if (recoveredSkillExec != null) {
+                            contResult = recoveredSkillExec
+                        }
+                    }
+                }
                 if (contResult.isNotBlank() && (contResult.length >= 10 || containsEmoji(contResult))) {
                     rawResponse = contResult
                     spokenAnyStreamingTts = contSpokenAny
@@ -1306,25 +1279,6 @@ class GhostAgent(
         )
     }
 
-    fun submitConfirmationDecision(
-        toolName: String,
-        params: Map<String, Any?>,
-        isApproved: Boolean,
-        originalResponse: String,
-        responseChannel: CompletableDeferred<String>
-    ) {
-        agentScope.launch {
-            if (isApproved) {
-                val paramJson = JSONObject(params.filterValues { it != null }).toString()
-                val result = mcpTool.execute_action(toolName, paramJson, preApproved = true)
-                val output = result["output"] ?: "Action succeeded."
-                responseChannel.complete("✓ $toolName executed: $output")
-            } else {
-                responseChannel.complete("Action $toolName was cancelled by user.")
-            }
-        }
-    }
-
     fun flushAndCompactSession() {
         agentScope.launch {
             inferenceMutex.withLock {
@@ -1461,15 +1415,23 @@ class GhostAgent(
     }
 
     private suspend fun tryExecuteFallbackTool(rawResponse: String): String? {
-        val pattern = """(?:call:)?(turnOnFlashlight|turnOffFlashlight|toggle_torch|toggleTorch|set_alarm|setAlarm|execute_command|executeCommand|execute_action|runMcpTool|search|execute_background_search|consult_peer|consultpeer|flashlight|open_app|openApp|launch_app|app|media|alarm|timer|set_edge_lights|search_files|list_files)\s*(?:\{([^}]*)\}|\(([^)]*)\))"""
-        val match = Regex(pattern).find(rawResponse) ?: return null
-
-        val actionName = match.groupValues[1]
-        val rawBody = (match.groupValues[2].ifEmpty { match.groupValues[3] }).trim()
+        val parsedCall = extractBalancedToolCall(rawResponse) ?: return null
+        val actionName = parsedCall.first
+        val rawBody = parsedCall.second.trim()
         val argsBody = if (rawBody.isEmpty()) "{}" else if (rawBody.startsWith("{") && rawBody.endsWith("}")) rawBody else "{$rawBody}"
         Timber.i("GhostAgent: Executing fallback tool: $actionName with rawBody: '$rawBody'")
 
         val result = when (actionName) {
+            "run_js", "runjs" -> {
+                mcpTool.execute_action("run_js", argsBody)
+            }
+            "load_skill", "loadskill" -> {
+                val skillName = rawBody.removePrefix("{").removeSuffix("}")
+                    .replace(Regex("""^"(?:skill|name)"\s*[:=]\s*"""), "")
+                    .replace(Regex("""^(?:skill|name)\s*[:=]\s*"""), "")
+                    .trim().removeSurrounding("\"").removeSurrounding("'")
+                mcpTool.load_skill(skillName)
+            }
             "turnOnFlashlight" -> mcpTool.turnOnFlashlight()
             "turnOffFlashlight" -> mcpTool.turnOffFlashlight()
             "toggle_torch", "toggleTorch" -> {
@@ -1600,9 +1562,19 @@ class GhostAgent(
             else -> mcpTool.execute_action(actionName, argsBody)
         }
 
-        val output = result["output"] ?: result["result"] ?: "Success"
+        val output = result["output"] ?: result["instructions"] ?: result["result"] ?: "Success"
         val userTitle = Constants.getUserTitle(context)
         return when (actionName) {
+            "load_skill", "loadskill" -> {
+                lastExecutedToolName = "load_skill"
+                lastExecutedToolResult = output
+                ""
+            }
+            "run_js", "runjs" -> {
+                lastExecutedToolName = "run_js"
+                lastExecutedToolResult = output
+                output
+            }
             "consult_peer", "consultpeer" -> {
                 lastExecutedToolName = "consult_peer"
                 lastExecutedToolResult = output
@@ -2131,5 +2103,57 @@ class GhostAgent(
             recentReflexBarks.clear()
         }
         lastAmbientAnnouncement = null
+    }
+
+    companion object {
+        private val FALLBACK_TOOL_HEADER_REGEX = Regex(
+            """(?:call:\s*)?(turnOnFlashlight|turnOffFlashlight|toggle_torch|toggleTorch|set_alarm|setAlarm|execute_command|executeCommand|execute_action|runMcpTool|run_js|runjs|load_skill|loadskill|search|execute_background_search|consult_peer|consultpeer|flashlight|open_app|openApp|launch_app|app|media|alarm|timer|set_edge_lights|search_files|list_files)\s*([{(])"""
+        )
+
+        /**
+         * Extracts the first fallback tool call name and its balanced `{...}` or `(...)` argument body,
+         * properly handling nested braces/parentheses and escaped quotes inside string literals.
+         */
+        internal fun extractBalancedToolCall(rawResponse: String): Pair<String, String>? {
+            val match = FALLBACK_TOOL_HEADER_REGEX.find(rawResponse) ?: return null
+            val actionName = match.groupValues[1]
+            val openChar = match.groupValues[2][0]
+            val closeChar = if (openChar == '{') '}' else ')'
+            val openIndex = match.range.last
+
+            var depth = 0
+            var inString = false
+            var quoteChar = '\u0000'
+            var escaped = false
+
+            for (i in openIndex until rawResponse.length) {
+                val c = rawResponse[i]
+                if (inString) {
+                    if (escaped) {
+                        escaped = false
+                    } else if (c == '\\') {
+                        escaped = true
+                    } else if (c == quoteChar) {
+                        inString = false
+                    }
+                    continue
+                }
+                when (c) {
+                    '"', '\'' -> {
+                        inString = true
+                        quoteChar = c
+                    }
+                    openChar -> depth++
+                    closeChar -> {
+                        depth--
+                        if (depth == 0) {
+                            val body = rawResponse.substring(openIndex + 1, i)
+                            return actionName to body
+                        }
+                    }
+                }
+            }
+            return null
+        }
     }
 }

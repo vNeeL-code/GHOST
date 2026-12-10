@@ -355,33 +355,6 @@ class GemmaService : Service(), AgentPlatformCallbacks {
                     // responseNotificationManager.showResponse("👁 Vision requires Accessibility Service.")
                 }
             }
-            "com.ghost.api.ACTION_CONFIRM_TOOL", "com.ghost.api.ACTION_DENY_TOOL" -> {
-                 val toolName = intent.getStringExtra("toolName") ?: "unknown"
-                 val isApproved = (intent.action == "com.ghost.api.ACTION_CONFIRM_TOOL")
-
-                 scope.launch {
-                     if (::ghostAgent.isInitialized) {
-                         val pendingData = com.ghost.api.service.GhostForegroundNotificationController.pendingConfirmations[toolName]
-
-                         if (pendingData != null) {
-                             ghostAgent.submitConfirmationDecision(
-                                 toolName = toolName,
-                                 params = pendingData.params,
-                                 isApproved = isApproved,
-                                 originalResponse = pendingData.originalResponse,
-                                 responseChannel = pendingData.responseChannel
-                             )
-
-                             // Clear stash
-                             com.ghost.api.service.GhostForegroundNotificationController.clearConfirmation(toolName)
-                             responseNotificationManager.showResponse(if(isApproved) "✅ Approved $toolName" else "❌ Denied $toolName")
-                         } else {
-                             Timber.e("No pending confirmation channel found for $toolName!")
-                             responseNotificationManager.showResponse("⚠\uFE0F Error: Confirmation session expired.")
-                         }
-                     }
-                 }
-            }
         }
         return START_STICKY
     }
@@ -1389,12 +1362,6 @@ class GemmaService : Service(), AgentPlatformCallbacks {
                 callbacks = this@GemmaService
             )
 
-            ghostAgent.onConfirmationRequest = { event ->
-                scope.launch(Dispatchers.Main) {
-                    foregroundNotificationController.showConfirmationNotification(event)
-                }
-            }
-
             ghostAgent.initialize()
             Timber.i("GhostAgent ready")
 
@@ -2126,10 +2093,6 @@ class GemmaService : Service(), AgentPlatformCallbacks {
         }
     }
 
-
-    override fun showConfirmation(toolName: String, params: Map<String, Any?>, description: String) {
-        // Delegated to showConfirmationNotification via onConfirmationRequest callback
-    }
 
     override fun speak(text: String) {
         if (::ttsManager.isInitialized) ttsManager.speak(text)
