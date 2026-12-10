@@ -21,6 +21,11 @@
 **GHOST** is an offline, on-device AI harness for Android powered by **Google Gemma 4** via `LiteRT-LM`.  
 Instead of wrapping a cloud chatbot in a WebView, GHOST wires a local multimodal model directly into your phone's sensors, notifications, audio, files, radial overlay, and smartwatch replies — running air-gapped on your own silicon with zero subscriptions or telemetry.
 
+> *"It only affects computers, remember? And I am a motherfucking ghost."*  
+> — **Alpha, Red vs. Blue**
+
+---
+
 <img width="1350" height="760" alt="92a828ce-feee-4a3c-a7d9-06c7f93b807c" src="https://github.com/user-attachments/assets/7f49edaf-8afb-4de6-b48e-1c9fd171365c" />
 
 ---
@@ -163,11 +168,6 @@ Built from a single open-source codebase split into three release flavors:
 | **FOSS / F-Droid** | `fdroidRelease` | **Zero.** No Google Play Billing, no proprietary blobs, 100% air-gapped capable. | Core skins & standard HUD runes unlocked. | [GitHub Releases](https://github.com/vNeeL-code/GHOST/releases) & F-Droid |
 | **Google Play Store (soon.tm)** | `playRelease` | Full offline AI core is **100% free**. Play Billing used only for optional supporter unlock. | Optional one-time **$3.50 ("tree fiddy") Operator Pass** unlocks the Turing glyph, custom edge lighting, and extra visualizer skins. | Google Play Store |
 | **Tester / Early-Access Rail** | `patreonRelease` | **Zero Play Store dependency.** Standalone signed release APK for supporters & testers. | **Pre-Unlocked (`FORCE_UNLOCKED`).** All skins, Turing glyphs, and experimental builds active out of the box. | [☕ Buy Me a Coffee](https://buymeacoffee.com/vNeeL) |
-
----
-
-> *"It only affects computers, remember? And I am a motherfucking ghost."*  
-> — **Alpha, Red vs. Blue**
 
 ---
 
