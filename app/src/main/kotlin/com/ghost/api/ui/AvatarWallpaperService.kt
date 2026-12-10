@@ -126,7 +126,11 @@ class AvatarWallpaperService : WallpaperService() {
             localRotationDegrees: Float = 0f,
             customBoardRadius: Float? = null
         ) {
-            val art = SystemVisualizer.activeAlbumArt ?: return
+            val art = (if (SystemVisualizer.isMediaPlaying && SystemVisualizer.activeAlbumArt != null) {
+                SystemVisualizer.activeAlbumArt
+            } else {
+                SystemVisualizer.activeAgentIcon
+            }) ?: return
             if (alpha <= 5) return
 
             // Scaled down to match aperture size so more of the album art fits inside
@@ -533,21 +537,23 @@ class AvatarWallpaperService : WallpaperService() {
 
                     interpolateColors()
 
-                    // Dynamic Album Art & Central Glyph Transitions
+                    // Dynamic Album Art, Cloud AI App Icon & Central Glyph Transitions
                     val isMedia = SystemVisualizer.isMediaPlaying && SystemVisualizer.activeAlbumArt != null
+                    val hasAgentIcon = !isMedia && SystemVisualizer.activeAgentIcon != null
+                    val hasApertureArt = isMedia || hasAgentIcon
                     val activeGlyph = SystemVisualizer.activeAgentGlyph
                     val isAgentSpeaking = (activeGlyph != "✧" && !isMedia) || (isCustomPaletteActive && !isMedia)
 
                     val targetGlyphAlpha = when {
-                        isMedia && cachedPreset != "OPTION_A" -> 0f   // In B, C, D: album art takes over central jewel chamber
+                        hasApertureArt && cachedPreset != "OPTION_A" -> 0f   // In B, C, D: album art / app icon takes over central jewel chamber
                         isAgentSpeaking -> 255f
                         else -> 255f    // Solid default glyph (In Option A: star remains visible at 255 as aperture frame!)
                     }
 
                     val targetAlbumArtAlpha = when {
-                        !isMedia -> 0f
-                        isAgentSpeaking -> 50f  // Dimmed while agent speaks
-                        else -> 235f            // Crisp persona mask
+                        !hasApertureArt -> 0f
+                        isMedia && isAgentSpeaking -> 50f  // Dimmed music art while agent speaks
+                        else -> 235f                       // Crisp persona mask (music album art or cloud AI app icon)
                     }
 
                     glyphAlpha += (targetGlyphAlpha - glyphAlpha) * 0.08f

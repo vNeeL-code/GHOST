@@ -63,12 +63,18 @@ object SystemVisualizer {
     @Volatile var isMediaPlaying: Boolean = false
         private set
 
-    // Dynamic Central Glyph Morphing ("✧", "🐋", "✦")
+    // Dynamic Central Glyph Morphing ("✧", "🐋", "✦") & Cached Installed App Icon
     var activeAgentGlyph: String = "✧"
         private set
+    @Volatile
+    var activeAgentIcon: Bitmap? = null
+        private set
+    private val appIconCache = java.util.concurrent.ConcurrentHashMap<String, Bitmap>()
+    private val missingAppIconPackages = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private var overrideEmotionColors: IntArray? = null
     private var savedGlyphBeforeEmotion: String? = null
+    private var savedIconBeforeEmotion: Bitmap? = null
     private val handler = android.os.Handler(android.os.Looper.getMainLooper())
     private val clearEmotionRunnable = Runnable {
         overrideEmotionColors = null
@@ -76,7 +82,31 @@ object SystemVisualizer {
             activeAgentGlyph = it
             savedGlyphBeforeEmotion = null
         }
+        if (savedIconBeforeEmotion != null) {
+            activeAgentIcon = savedIconBeforeEmotion
+            savedIconBeforeEmotion = null
+        }
         listeners.forEach { it.onColorsChanged(currentAlbumColors) }
+    }
+
+    private fun resolveAppIconBitmap(packageName: String): Bitmap? {
+        appIconCache[packageName]?.let { return it }
+        if (missingAppIconPackages.contains(packageName)) return null
+        val ctx = appContext ?: return null
+        return try {
+            val drawable = ctx.packageManager.getApplicationIcon(packageName)
+            val size = 256
+            val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            drawable.setBounds(0, 0, size, size)
+            drawable.draw(canvas)
+            appIconCache[packageName] = bmp
+            bmp
+        } catch (e: Exception) {
+            missingAppIconPackages.add(packageName)
+            Timber.d("SystemVisualizer: No local app icon for $packageName; falling back to glyph")
+            null
+        }
     }
 
     // Curated 5-color harmonic palettes for AI brands
@@ -154,8 +184,8 @@ object SystemVisualizer {
             Color.parseColor("#5EEAD4")  // 4: Bright Turquoise
         ), "Perplexity"),
 
-        // Meta AI / Llama: Vivid Meta Blue, Soft Azure White, Electric Indigo, Deep Midnight, Royal Cyan
-        Triple(listOf("meta.ai", "llama"), intArrayOf(
+        // Meta AI / Llama / Muse: Vivid Meta Blue, Soft Azure White, Electric Indigo, Deep Midnight, Royal Cyan
+        Triple(listOf("meta.ai", "llama", "facebook.aura", "facebook.stella", "muse"), intArrayOf(
             Color.parseColor("#0081FB"), // 0: Vivid Meta Blue
             Color.parseColor("#EFF6FF"), // 1: Soft Azure White
             Color.parseColor("#6366F1"), // 2: Electric Indigo
@@ -556,6 +586,7 @@ object SystemVisualizer {
                                 // Music media takes absolute priority when no AI hardware stream is talking!
                                 activeAudioSpeakingPackage = null
                                 activeAgentGlyph = "✧"
+                                activeAgentIcon = null
                                 if (activeMediaArtColors != null) {
                                     applyMediaAlbumArt(activeMediaArtColors!!)
                                 } else {
@@ -576,6 +607,7 @@ object SystemVisualizer {
                             } else if (isMediaPlaying) {
                                 activeAudioSpeakingPackage = null
                                 activeAgentGlyph = "✧"
+                                activeAgentIcon = null
                                 if (activeMediaArtColors != null) {
                                     applyMediaAlbumArt(activeMediaArtColors!!)
                                 } else {
@@ -798,6 +830,7 @@ object SystemVisualizer {
                 cancelPendingRevert()
                 activeAudioSpeakingPackage = null
                 activeAgentGlyph = "✧"
+                activeAgentIcon = null
                 if (activeMediaArtColors != null) {
                     applyMediaAlbumArt(activeMediaArtColors!!)
                 } else {
@@ -852,6 +885,7 @@ object SystemVisualizer {
     fun revertToDefaultColors() {
         cancelPendingRevert()
         activeAgentGlyph = "✧"
+        activeAgentIcon = null
         activeAudioSpeakingPackage = null
         if (currentAlbumColors == null && currentAppliedPackage == null) return
         currentAlbumColors = null
@@ -897,10 +931,15 @@ object SystemVisualizer {
             packageName.contains("qwen", ignoreCase = true) || packageName.contains("tongyi", ignoreCase = true) || packageName.contains("alibaba", ignoreCase = true) -> "🟣"
             packageName.contains("mistral", ignoreCase = true) || packageName.contains("lechat", ignoreCase = true) -> "🟧"
             packageName.contains("perplexity", ignoreCase = true) -> "📖"
-            packageName.contains("meta", ignoreCase = true) || packageName.contains("llama", ignoreCase = true) -> "❂"
+            packageName.contains("meta", ignoreCase = true) ||
+            packageName.contains("llama", ignoreCase = true) ||
+            packageName.contains("facebook.aura", ignoreCase = true) ||
+            packageName.contains("facebook.stella", ignoreCase = true) ||
+            packageName.contains("muse", ignoreCase = true) -> "❂"
             packageName.contains("copilot", ignoreCase = true) -> "⊞"
             else -> "✧"
         }
+        activeAgentIcon = resolveAppIconBitmap(packageName)
         if (currentAlbumColors == brandPalette && currentAppliedPackage == packageName) return
         currentAppliedPackage = packageName
         currentAlbumColors = brandPalette
@@ -978,10 +1017,14 @@ object SystemVisualizer {
                 if (palette != null) applyAiBrandColor("ai.perplexity.app.android", palette)
                 else activeAgentGlyph = "📖"
             }
-            callsign.contains("meta", ignoreCase = true) || callsign.contains("llama", ignoreCase = true) -> {
-                activeAudioSpeakingPackage = "com.meta.ai"
+            callsign.contains("meta", ignoreCase = true) ||
+            callsign.contains("llama", ignoreCase = true) ||
+            callsign.contains("muse", ignoreCase = true) -> {
+                val metaPkg = listOf("com.facebook.aura", "com.facebook.stella", "com.meta.ai")
+                    .firstOrNull { resolveAppIconBitmap(it) != null } ?: "com.facebook.aura"
+                activeAudioSpeakingPackage = metaPkg
                 val palette = AI_BRAND_PALETTES.find { it.third == "Meta AI" }?.second
-                if (palette != null) applyAiBrandColor("com.meta.ai", palette)
+                if (palette != null) applyAiBrandColor(metaPkg, palette)
                 else activeAgentGlyph = "❂"
             }
             callsign.contains("copilot", ignoreCase = true) -> {
@@ -992,6 +1035,7 @@ object SystemVisualizer {
             }
             else -> {
                 activeAgentGlyph = "✧"
+                activeAgentIcon = null
                 activeAudioSpeakingPackage = null
                 revertToDefaultColors()
             }
@@ -1000,6 +1044,7 @@ object SystemVisualizer {
 
     fun applyMediaAlbumArt(artColors: IntArray) {
         activeAgentGlyph = "✧" // Album artwork takes center stage; reset persona emoji to neutral core
+        activeAgentIcon = null
         if (currentAlbumColors == artColors) return
         currentAlbumColors = artColors
         if (overrideEmotionColors == null) {
@@ -1057,8 +1102,10 @@ object SystemVisualizer {
 
         if (savedGlyphBeforeEmotion == null) {
             savedGlyphBeforeEmotion = activeAgentGlyph
+            savedIconBeforeEmotion = activeAgentIcon
         }
         activeAgentGlyph = emoji
+        activeAgentIcon = null
         overrideEmotionColors = buildPaletteFromColor(baseColor)
         listeners.forEach { it.onColorsChanged(overrideEmotionColors) }
 
