@@ -69,4 +69,28 @@ class AuditHardeningTest {
         assertFalse(ToolPolicy.isRisky("send_email", emptyMap()))
         assertFalse(ToolPolicy.isRisky("take_screenshot", emptyMap()))
     }
+
+    @Test
+    fun `SkillManager parseFrontmatterDescription unfolds YAML block scalars`() {
+        val foldedLines = listOf(
+            "name: ghost-self-audit",
+            "description: >",
+            "  Independent third-party security and architecture audit",
+            "  of the GHOST codebase.",
+            "require-secret: false"
+        )
+        assertEquals(
+            "Independent third-party security and architecture audit of the GHOST codebase.",
+            com.ghost.api.skills.SkillManager.parseFrontmatterDescription(foldedLines)
+        )
+
+        val inlineLines = listOf(
+            "name: calculate-hash",
+            "description: \"Calculate the hash of a given text.\""
+        )
+        assertEquals(
+            "Calculate the hash of a given text.",
+            com.ghost.api.skills.SkillManager.parseFrontmatterDescription(inlineLines)
+        )
+    }
 }

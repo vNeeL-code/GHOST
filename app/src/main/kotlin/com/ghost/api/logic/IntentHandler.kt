@@ -13,6 +13,31 @@ import org.json.JSONObject
 object IntentHandler {
     private const val TAG = "IntentHandler"
 
+    @Volatile private var cachedHardwareTools: com.ghost.api.hardware.HardwareToolSet? = null
+    @Volatile private var cachedSystemTools: com.ghost.api.hardware.SystemToolSet? = null
+    @Volatile private var cachedUiMacroTools: com.ghost.api.hardware.UiMacroToolSet? = null
+    @Volatile private var cachedNetworkTools: com.ghost.api.hardware.NetworkToolSet? = null
+
+    private fun hardwareTools(context: Context): com.ghost.api.hardware.HardwareToolSet =
+        cachedHardwareTools ?: synchronized(this) {
+            cachedHardwareTools ?: com.ghost.api.hardware.HardwareToolSet(context.applicationContext).also { cachedHardwareTools = it }
+        }
+
+    private fun systemTools(context: Context): com.ghost.api.hardware.SystemToolSet =
+        cachedSystemTools ?: synchronized(this) {
+            cachedSystemTools ?: com.ghost.api.hardware.SystemToolSet(context.applicationContext).also { cachedSystemTools = it }
+        }
+
+    private fun uiMacroTools(context: Context): com.ghost.api.hardware.UiMacroToolSet =
+        cachedUiMacroTools ?: synchronized(this) {
+            cachedUiMacroTools ?: com.ghost.api.hardware.UiMacroToolSet(context.applicationContext).also { cachedUiMacroTools = it }
+        }
+
+    private fun networkTools(context: Context): com.ghost.api.hardware.NetworkToolSet =
+        cachedNetworkTools ?: synchronized(this) {
+            cachedNetworkTools ?: com.ghost.api.hardware.NetworkToolSet(context.applicationContext).also { cachedNetworkTools = it }
+        }
+
     private val ALLOWED_GENERIC_ACTIONS = setOf(
         Intent.ACTION_VIEW,
         Intent.ACTION_SEND,
@@ -144,17 +169,17 @@ object IntentHandler {
                 // 3. Custom System / Hardware Tools (Legacy MCP)
                 "flashlight" -> {
                     val state = json.optString("state", "ON").uppercase()
-                    com.ghost.api.hardware.HardwareToolSet(context).flashlight(state)
+                    hardwareTools(context).flashlight(state)
                     true
                 }
                 "app" -> {
                     val appName = json.optString("name", "")
-                    com.ghost.api.hardware.SystemToolSet(context).app(appName)
+                    systemTools(context).app(appName)
                     true
                 }
                 "media" -> {
                     val act = json.optString("action", "PAUSE")
-                    com.ghost.api.hardware.SystemToolSet(context).media(act)
+                    systemTools(context).media(act)
                     true
                 }
                 "alarm" -> {
@@ -167,14 +192,14 @@ object IntentHandler {
                     val parsed = com.ghost.api.hardware.SystemToolSet.parseAlarmParams(paramsMap)
                     if (parsed != null) {
                         val (hour, minutes, label) = parsed
-                        com.ghost.api.hardware.SystemToolSet(context).alarm(hour, minutes, label)
+                        systemTools(context).alarm(hour, minutes, label)
                         true
                     } else {
                         val hour = json.optInt("hour", -1)
                         if (hour >= 0) {
                             val minutes = json.optInt("minutes", 0)
                             val label = json.optString("label", "")
-                            com.ghost.api.hardware.SystemToolSet(context).alarm(hour, minutes, label)
+                            systemTools(context).alarm(hour, minutes, label)
                             true
                         } else false
                     }
@@ -182,34 +207,34 @@ object IntentHandler {
                 "timer" -> {
                     val seconds = json.optInt("seconds", 60)
                     val label = json.optString("label", "")
-                    com.ghost.api.hardware.SystemToolSet(context).timer(seconds, label)
+                    systemTools(context).timer(seconds, label)
                     true
                 }
                 "calendar" -> {
                     val title = json.optString("title", "")
                     val desc = json.optString("description", "")
                     val minutes = json.optInt("minutes", 30)
-                    com.ghost.api.hardware.SystemToolSet(context).calendar(title, desc, minutes)
+                    systemTools(context).calendar(title, desc, minutes)
                     true
                 }
                 "read_calendar" -> {
                     val days = json.optInt("days", 7)
-                    com.ghost.api.hardware.SystemToolSet(context).read_calendar(days)
+                    systemTools(context).read_calendar(days)
                     true
                 }
                 "click" -> {
                     val target = json.optString("target", "")
-                    com.ghost.api.hardware.UiMacroToolSet(context).click(target)
+                    uiMacroTools(context).click(target)
                     true
                 }
                 "scroll" -> {
                     val direction = json.optString("direction", "DOWN")
-                    com.ghost.api.hardware.UiMacroToolSet(context).scroll(direction)
+                    uiMacroTools(context).scroll(direction)
                     true
                 }
                 "navigate" -> {
                     val navAction = json.optString("action", "BACK")
-                    com.ghost.api.hardware.UiMacroToolSet(context).navigate(navAction)
+                    uiMacroTools(context).navigate(navAction)
                     true
                 }
                 "take_screenshot" -> {
@@ -219,12 +244,12 @@ object IntentHandler {
                 "remember" -> {
                     val title = json.optString("title", "")
                     val content = json.optString("content", "")
-                    com.ghost.api.hardware.SystemToolSet(context).remember(title, content)
+                    systemTools(context).remember(title, content)
                     true
                 }
                 "recall" -> {
                     val query = json.optString("query", "")
-                    com.ghost.api.hardware.SystemToolSet(context).recall(query)
+                    systemTools(context).recall(query)
                     true
                 }
                 "bash" -> {
@@ -233,7 +258,7 @@ object IntentHandler {
                 }
                 "execute_background_search", "search" -> {
                     val query = json.optString("query", json.optString("input", ""))
-                    com.ghost.api.hardware.NetworkToolSet(context).execute_background_search(query, 3)
+                    networkTools(context).execute_background_search(query, 3)
                     true
                 }
                 else -> false

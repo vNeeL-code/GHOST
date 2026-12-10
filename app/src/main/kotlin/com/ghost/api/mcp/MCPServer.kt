@@ -125,6 +125,16 @@ class MCPServer(
         "execute_background_search" to ToolDefinition("execute_background_search", "DEFAULT SEARCH TOOL. Use naturally to silently scrape the web for info or unknown topics.", mapOf("query" to ParameterSpec("string", "Search query"))),
         "fetch_webpage"   to ToolDefinition("fetch_webpage", "Fetches plaintext content from a webpage URL", mapOf("url" to ParameterSpec("string", "URL to fetch"))),
         "open_system_browser_bar" to ToolDefinition("open_system_browser_bar", "Open URL or search in system browser", mapOf("queryOrUrl" to ParameterSpec("string", "Search query or URL"))),
+        // Messaging & Notifications
+        "get_notifications"       to ToolDefinition("get_notifications", "Read active status-bar notifications", emptyMap()),
+        "reply_notification"      to ToolDefinition("reply_notification", "Send an inline reply to an active notification (blocked unless pre-approved)", mapOf(
+            "packageName" to ParameterSpec("string", "App package name of the notification"),
+            "message"     to ParameterSpec("string", "Reply text to send")
+        )),
+        "send_whatsapp_message"   to ToolDefinition("send_whatsapp_message", "Send or draft a WhatsApp message to a phone number", mapOf(
+            "phoneNumber" to ParameterSpec("string", "Recipient phone number"),
+            "message"     to ParameterSpec("string", "Message text")
+        )),
         // File Management & Search
         "search_files"    to ToolDefinition("search_files", "Search device files with fuzzy keywords, syllables, or extensions", mapOf(
             "query" to ParameterSpec("string", "Keyword, syllable, or extension"),

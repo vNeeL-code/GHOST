@@ -207,7 +207,7 @@ class SkillManager(private val context: Context) {
                 val lines = metadataPart.lines()
                 val name = lines.find { it.trim().startsWith("name:") }?.substringAfter(":")?.trim()
                     ?.ifBlank { fallbackName } ?: fallbackName
-                val description = lines.find { it.trim().startsWith("description:") }?.substringAfter(":")?.trim() ?: ""
+                val description = parseFrontmatterDescription(lines)
                 val requireSecret = lines.any { it.contains("require-secret: true") }
 
                 Skill(name, description, instructions, path, requireSecret)
@@ -291,5 +291,33 @@ class SkillManager(private val context: Context) {
         refreshExternalSkillsIfNeeded()
         if (skills.isEmpty()) return ""
         return "\n\nSkills: " + skills.keys.sorted().joinToString(", ") + " (call load_skill(name) for instructions)"
+    }
+
+    companion object {
+        private val YAML_BLOCK_SCALAR_MARKERS = setOf(">", ">-", ">+", "|", "|-", "|+")
+
+        /**
+         * Parses `description:` from YAML frontmatter, unfolding multi-line folded/block scalars
+         * (`description: >`, `>-`, `|`, `|-`) instead of returning a literal `>` token.
+         */
+        internal fun parseFrontmatterDescription(lines: List<String>): String {
+            val idx = lines.indexOfFirst { it.trimStart().startsWith("description:") }
+            if (idx < 0) return ""
+
+            val rawInline = lines[idx].substringAfter(":").trim()
+            if (rawInline.isNotEmpty() && rawInline !in YAML_BLOCK_SCALAR_MARKERS) {
+                return rawInline.removeSurrounding("\"").removeSurrounding("'")
+            }
+
+            val collected = mutableListOf<String>()
+            for (i in (idx + 1) until lines.size) {
+                val line = lines[i]
+                if (line.isBlank()) continue
+                val isIndented = line.startsWith(" ") || line.startsWith("\t")
+                if (!isIndented) break
+                collected.add(line.trim())
+            }
+            return collected.joinToString(" ").trim()
+        }
     }
 }

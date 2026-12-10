@@ -177,14 +177,14 @@ object EmbeddingSidecar {
                     nativeModel.getEmbeddings(req).get()
                 }
                 if (fullList.isNullOrEmpty()) {
-                    FloatArray(dimensions)
+                    LocalSemanticHashBackend.embedText(text)
                 } else {
                     val vec = FloatArray(fullList.size) { idx -> fullList[idx] }
                     l2Normalize(vec)
                 }
             } catch (e: Exception) {
-                Timber.w(e, "EmbeddingSidecar: GeckoLiteRtEmbeddingBackend inference failed")
-                FloatArray(dimensions)
+                Timber.w(e, "EmbeddingSidecar: GeckoLiteRtEmbeddingBackend inference failed, using hash fallback")
+                LocalSemanticHashBackend.embedText(text)
             }
         }
     }
