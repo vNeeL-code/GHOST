@@ -137,16 +137,24 @@ class GhostForegroundNotificationController(
         val ctx = sensorFusionManager?.getContextSnapshot()
         val battLevel = ctx?.battery?.level ?: 100
         val isCharging = ctx?.battery?.isCharging ?: false
-        val cpuTemp = ctx?.environment?.cpuTemp?.toInt() ?: (ctx?.battery?.temperature?.toInt() ?: 25)
+        val battTemp = ctx?.battery?.temperature ?: 25f
+        val cpuTemp = ctx?.environment?.cpuTemp?.toInt() ?: battTemp.toInt()
         val ramUsedPercent = ctx?.system?.ramUsedPercent ?: 0
-        val isThermalStress = try {
-            val state = hardwarePropertiesManager?.thermalState?.value
-            (state == HardwarePropertiesManager.ThermalState.CRITICAL && cpuTemp >= 62) ||
-            (state == HardwarePropertiesManager.ThermalState.HOT && cpuTemp >= 60) ||
-            cpuTemp >= 64
-        } catch (e: Exception) {
-            false
+        val thermalState = try {
+            hardwarePropertiesManager?.thermalState?.value
+        } catch (_: Exception) {
+            null
         }
+        // Gate thermal status on real chassis/OS stress instead of transient 64C SoC die spikes
+        val isThermalCritical =
+            (thermalState == HardwarePropertiesManager.ThermalState.CRITICAL && battTemp >= 39f) ||
+            battTemp >= 44f ||
+            cpuTemp >= 85
+        val isThermalWarm =
+            (thermalState == HardwarePropertiesManager.ThermalState.HOT && battTemp >= 37f) ||
+            (thermalState == HardwarePropertiesManager.ThermalState.WARM && battTemp >= 39f) ||
+            battTemp >= 41f ||
+            cpuTemp >= 78
         // Hysteresis latch: enter Low Battery at <= 20% when discharging, exit once charging or >= 25%
         isBatteryWorriedLatched = when {
             isCharging -> false
@@ -159,7 +167,8 @@ class GhostForegroundNotificationController(
 
         return when {
             isBatteryWorriedLatched -> "🔴 Low Battery 🪫✧"
-            isThermalStress -> "🔴 Warm 🌡️✧"
+            isThermalCritical -> "🔴 Hot 🌡️✧"
+            isThermalWarm -> "🟠 Warm 🌡️✧"
             isInferencing || (isSuspendedDueToRam && ramUsedPercent >= 54) || downloadState is ModelDownloader.DownloadState.Downloading -> "🟠 Busy 🔥✧💦"
             !isGemmaLoaded || isSuspendedDueToRam || userBackend == "OFF" -> "🔵 Napping ⚡🐑⚡"
             else -> "🟢 Fully operational ✧"

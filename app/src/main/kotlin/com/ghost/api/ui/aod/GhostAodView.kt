@@ -9,6 +9,7 @@ import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
 import android.os.BatteryManager
+import android.view.Surface
 import android.view.View
 import com.ghost.api.Constants
 import com.ghost.api.GemmaNotificationListener
@@ -19,23 +20,22 @@ import java.util.Locale
 import kotlin.math.*
 
 /**
- * Pure-OLED Playing-Card Always-On Display View.
+ * Docked & Charging Screensaver View (DreamService) aligned with GHOST's live wallpaper aesthetics.
  *
  * Design principles:
- * - True #000000 OLED black with thin-stroke flattened vector variants of the 4 GHOST wallpapers
- *   (Orbital Star, Hex Lattice, Prismatic Delta, Cuboid Black Sun) locked dead-center.
- * - Playing-card symmetric corner indices (top-left + 180-deg mirrored bottom-right) for clock,
- *   date, battery %, and active notification badge.
- * - Raw gravity/accelerometer 360-degree orientation (0 / 90 / 180 / 270 deg) that works even
- *   when Android's system rotation lock is enabled (upside-down lanyard or landscape desk stand).
- * - Centered rounded Album Art + accent halo when music is actively playing.
- * - Gentle +-8dp orbital burn-in pixel shift around true center every 60s.
+ * - True #000000 OLED black backdrop with rich multi-pass bloom sacred geometry matching the
+ *   4 GHOST wallpaper presets (Orbital Star, Hex Lattice, Prismatic Delta, Cuboid Black Sun).
+ * - Audio-reactive pulse + Chameleon palette colors via [SystemVisualizer.AudioListener].
+ * - Circular aperture cutout inside the core for active Music Album Art or installed Cloud AI
+ *   app icon (same aperture metaphor as AvatarWallpaperService, no awkward floating square).
+ * - Display-rotation-compensated 360-degree orientation so horizontal desk-stand docking stays
+ *   rock-solid whether Android's system auto-rotate is enabled or locked.
+ * - Minimal docked HUD: clock, date, battery/charging %, notification count, and now-playing track.
+ * - Gentle +-8dp orbital burn-in pixel shift around true center.
  */
 class GhostAodView(
-    context: Context,
-    private val onBatteryGuardTripped: () -> Unit = {},
-    private val onPocketCovered: () -> Unit = {}
-) : View(context), SensorEventListener {
+    context: Context
+) : View(context), SensorEventListener, SystemVisualizer.AudioListener {
 
     private val prefs = context.getSharedPreferences(Constants.PREFS_NAME, Context.MODE_PRIVATE)
     private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
@@ -47,16 +47,21 @@ class GhostAodView(
     private var showNotifs: Boolean = true
     private var showMedia: Boolean = true
     private var autoRotate: Boolean = true
-    private var batteryGuard: Boolean = true
-    private var pocketGuard: Boolean = true
 
-    // Smooth 360-degree Canvas rotation driven directly by gravity/accelerometer (ignores system lock)
+    // Display-compensated 360-degree orientation (0 / 90 / 180 / 270 deg)
+    private var lastRawGravityDeg: Float = 0f
     private var targetRotationDeg: Float = 0f
     private var currentRotationDeg: Float = 0f
 
-    // Breathing animation + subtle OLED burn-in shift
+    // Smooth animation + audio reactivity
     private var phase: Float = 0f
     private var lastFrameMs: Long = System.currentTimeMillis()
+    @Volatile private var rawBass: Float = 0f
+    @Volatile private var rawIntensity: Float = 0f
+    private var smoothedBass: Float = 0f
+    private var smoothedIntensity: Float = 0f
+    private var apertureArtAlpha: Float = 0f
+
     private var cachedBatteryPct: Int = 100
     private var cachedIsCharging: Boolean = false
     private var cachedNotifCount: Int = 0
@@ -64,6 +69,14 @@ class GhostAodView(
 
     private val timeFmt = SimpleDateFormat("HH:mm", Locale.getDefault())
     private val dateFmt = SimpleDateFormat("EEE, d MMM", Locale.getDefault())
+
+    private val defaultPalette = intArrayOf(
+        Color.parseColor("#8BB4F6"), // 0: GHOST Cobalt
+        Color.parseColor("#4285F4"), // 1: Google Blue
+        Color.parseColor("#A78BFA"), // 2: Ethereal Violet
+        Color.parseColor("#171D2D"), // 3: Midnight Slate
+        Color.parseColor("#00E5FF")  // 4: Electric Cyan
+    )
 
     private val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
         style = Paint.Style.STROKE
@@ -74,30 +87,43 @@ class GhostAodView(
         style = Paint.Style.FILL
     }
     private val clockPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(230, 232, 240, 255)
+        color = Color.argb(238, 238, 244, 255)
         typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
-        textSize = 26f * density
+        textSize = 32f * density
     }
     private val metaPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(170, 148, 176, 218)
+        color = Color.argb(185, 168, 194, 232)
         typeface = Typeface.MONOSPACE
-        textSize = 11.5f * density
+        textSize = 12f * density
     }
-    private val pipPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        color = Color.argb(200, 139, 180, 246)
+    private val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(210, 224, 234, 250)
+        typeface = Typeface.create(Typeface.SANS_SERIF, Typeface.NORMAL)
+        textSize = 13f * density
         textAlign = Paint.Align.CENTER
-        textSize = 16f * density
     }
     private val artPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+
+    private val cachedPath = Path()
+    private val cachedClipPath = Path()
+    private val artSrcRect = Rect()
+    private val artDstRect = RectF()
 
     private val tickRunnable = object : Runnable {
         override fun run() {
             val now = System.currentTimeMillis()
             val dt = ((now - lastFrameMs).coerceIn(16L, 250L)) / 1000f
             lastFrameMs = now
-            phase += dt * 0.85f
+            phase += dt * 0.9f
 
-            // Smooth shortest-angle interpolation for 360-degree orientation
+            // Smooth audio decay
+            smoothedBass += (rawBass - smoothedBass) * 0.18f
+            smoothedIntensity += (rawIntensity - smoothedIntensity) * 0.15f
+            rawBass *= 0.90f
+            rawIntensity *= 0.90f
+
+            // Keep display-compensated rotation synced even if system window rotated
+            updateTargetRotationFromDisplay()
             var diff = targetRotationDeg - currentRotationDeg
             while (diff > 180f) diff -= 360f
             while (diff < -180f) diff += 360f
@@ -113,8 +139,8 @@ class GhostAodView(
             }
 
             invalidate()
-            // ~15fps is ultra-low-power on OLED while keeping breathing & rotation smooth
-            postDelayed(this, 66L)
+            // ~30fps for smooth docked/charging wallpaper animation
+            postDelayed(this, 33L)
         }
     }
 
@@ -126,10 +152,10 @@ class GhostAodView(
     fun reloadPrefs() {
         val rawTheme = prefs.getString(Constants.PREF_AOD_THEME, "AUTO") ?: "AUTO"
         themeKey = if (rawTheme == "AUTO") {
-            when ((prefs.getString(Constants.PREF_VISUALIZER_PRESET, "ORBITAL_STAR") ?: "ORBITAL_STAR").uppercase(Locale.ROOT)) {
-                "HEX", "HEX_LATTICE", "HONEYCOMB" -> "HEX_LATTICE"
-                "DELTA", "PRISMATIC_DELTA", "SEVEN_NATION" -> "PRISMATIC_DELTA"
-                "CUBOID", "CUBOID_BLACK_SUN", "BLACK_SUN" -> "CUBOID_BLACK_SUN"
+            when ((prefs.getString(Constants.PREF_VISUALIZER_PRESET, "OPTION_A") ?: "OPTION_A").uppercase(Locale.ROOT)) {
+                "OPTION_B", "HEX", "HEX_LATTICE", "HONEYCOMB" -> "HEX_LATTICE"
+                "OPTION_C", "DELTA", "PRISMATIC_DELTA", "SEVEN_NATION" -> "PRISMATIC_DELTA"
+                "OPTION_D", "CUBOID", "CUBOID_BLACK_SUN", "BLACK_SUN" -> "CUBOID_BLACK_SUN"
                 else -> "ORBITAL_STAR"
             }
         } else rawTheme
@@ -139,14 +165,16 @@ class GhostAodView(
         showNotifs = prefs.getBoolean(Constants.PREF_AOD_SHOW_NOTIFS, true)
         showMedia = prefs.getBoolean(Constants.PREF_AOD_SHOW_MEDIA, true)
         autoRotate = prefs.getBoolean(Constants.PREF_AOD_AUTO_ROTATE, true)
-        batteryGuard = prefs.getBoolean(Constants.PREF_AOD_BATTERY_GUARD, true)
-        pocketGuard = prefs.getBoolean(Constants.PREF_AOD_POCKET_GUARD, true)
     }
 
     fun startLoop() {
         reloadPrefs()
+        lastRawGravityDeg = getDisplayRotationDegrees()
+        targetRotationDeg = 0f
+        currentRotationDeg = 0f
         pollTelemetry()
         registerSensors()
+        SystemVisualizer.addListener(this)
         lastFrameMs = System.currentTimeMillis()
         removeCallbacks(tickRunnable)
         post(tickRunnable)
@@ -155,6 +183,16 @@ class GhostAodView(
     fun stopLoop() {
         removeCallbacks(tickRunnable)
         unregisterSensors()
+        SystemVisualizer.removeListener(this)
+    }
+
+    override fun onAudioData(waveform: ByteArray, fft: ByteArray, intensity: Float, bass: Float) {
+        rawIntensity = intensity.coerceIn(0f, 100f)
+        rawBass = bass.coerceIn(0f, 100f)
+    }
+
+    override fun onColorsChanged(colors: IntArray?) {
+        postInvalidate()
     }
 
     private fun registerSensors() {
@@ -164,17 +202,33 @@ class GhostAodView(
                 ?: sm.getDefaultSensor(Sensor.TYPE_ACCELEROMETER)
             grav?.let { sm.registerListener(this, it, SensorManager.SENSOR_DELAY_UI) }
         }
-        if (pocketGuard) {
-            sm.getDefaultSensor(Sensor.TYPE_PROXIMITY)?.let {
-                sm.registerListener(this, it, SensorManager.SENSOR_DELAY_NORMAL)
-            }
-        }
     }
 
     private fun unregisterSensors() {
         try {
             sensorManager?.unregisterListener(this)
         } catch (_: Exception) {}
+    }
+
+    private fun getDisplayRotationDegrees(): Float {
+        val rot = display?.rotation ?: Surface.ROTATION_0
+        return when (rot) {
+            Surface.ROTATION_90 -> 90f
+            Surface.ROTATION_180 -> 180f
+            Surface.ROTATION_270 -> 270f
+            else -> 0f
+        }
+    }
+
+    private fun updateTargetRotationFromDisplay() {
+        if (!autoRotate) {
+            targetRotationDeg = 0f
+            return
+        }
+        // Subtract Android's current display rotation from hardware gravity orientation so we NEVER
+        // double-rotate when the DreamService window itself rotates into landscape on a dock.
+        val displayDeg = getDisplayRotationDegrees()
+        targetRotationDeg = ((lastRawGravityDeg - displayDeg) % 360f + 360f) % 360f
     }
 
     private fun pollTelemetry() {
@@ -188,11 +242,6 @@ class GhostAodView(
             }
             cachedIsCharging = status == BatteryManager.BATTERY_STATUS_CHARGING ||
                 status == BatteryManager.BATTERY_STATUS_FULL
-
-            if (batteryGuard && !cachedIsCharging && cachedBatteryPct <= Constants.BATTERY_WORRIED_ENTER_PERCENT) {
-                onBatteryGuardTripped()
-                return
-            }
         } catch (_: Exception) {}
 
         cachedNotifCount = try {
@@ -210,22 +259,17 @@ class GhostAodView(
                 val x = ev.values[0]
                 val y = ev.values[1]
                 val z = ev.values[2]
-                // Ignore orientation jitter when lying flat on a table
-                if (abs(z) > 8.2f) return
+                // Ignore orientation jitter when lying completely flat on a table,
+                // while still allowing angled desk charging stands (~25-30 deg tilt).
+                if (abs(z) > 8.8f) return
                 val absX = abs(x)
                 val absY = abs(y)
-                // Require clear dominance (hysteresis) before flipping
                 if (absY > absX * 1.45f) {
-                    targetRotationDeg = if (y >= 0f) 0f else 180f
+                    lastRawGravityDeg = if (y >= 0f) 0f else 180f
+                    updateTargetRotationFromDisplay()
                 } else if (absX > absY * 1.45f) {
-                    targetRotationDeg = if (x >= 0f) 90f else 270f
-                }
-            }
-            Sensor.TYPE_PROXIMITY -> {
-                if (!pocketGuard) return
-                val maxRange = ev.sensor.maximumRange.coerceAtLeast(1f)
-                if (ev.values[0] < min(3f, maxRange)) {
-                    onPocketCovered()
+                    lastRawGravityDeg = if (x >= 0f) 90f else 270f
+                    updateTargetRotationFromDisplay()
                 }
             }
         }
@@ -233,10 +277,9 @@ class GhostAodView(
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) {}
 
-    private fun resolveAccentColor(): Int {
+    private fun resolvePalette(): IntArray {
         val colors = SystemVisualizer.currentAlbumColors
-        if (colors != null && colors.isNotEmpty()) return colors[0]
-        return Color.parseColor("#8BB4F6")
+        return if (colors != null && colors.size >= 4) colors else defaultPalette
     }
 
     override fun onDraw(canvas: Canvas) {
@@ -247,225 +290,492 @@ class GhostAodView(
         val h = height.toFloat()
         if (w <= 0f || h <= 0f) return
 
-        val accent = resolveAccentColor()
+        val palette = resolvePalette()
+        val accent = palette[0]
+        val secondary = palette[1 % palette.size]
+        val tertiary = palette[2 % palette.size]
         val breathe = 0.5f + 0.5f * sin(phase)
+        val bassPulse = smoothedBass * 0.28f * density
 
         // Subtle OLED burn-in pixel shift (+-8dp slow orbital drift around true center)
-        val minutes = (System.currentTimeMillis() / 60_000.0)
+        val minutes = System.currentTimeMillis() / 60_000.0
         val shiftX = (cos(minutes * 0.7) * 8f * density).toFloat()
         val shiftY = (sin(minutes * 0.5) * 8f * density).toFloat()
 
         // Effective rotated viewport dimensions
-        val isLandscape = (abs(currentRotationDeg - 90f) < 45f) || (abs(currentRotationDeg - 270f) < 45f)
-        val effW = if (isLandscape) h else w
-        val effH = if (isLandscape) w else h
+        val canvasRotatedSideways = (abs(currentRotationDeg - 90f) < 45f) || (abs(currentRotationDeg - 270f) < 45f)
+        val effW = if (canvasRotatedSideways) h else w
+        val effH = if (canvasRotatedSideways) w else h
+        val isHorizontalLayout = effW > effH
+
+        // Active aperture artwork: Music Album Art OR installed Cloud AI App Icon
+        val isMedia = showMedia && SystemVisualizer.isMediaPlaying && SystemVisualizer.activeAlbumArt != null
+        val apertureArt = when {
+            isMedia -> SystemVisualizer.activeAlbumArt
+            SystemVisualizer.activeAgentIcon != null -> SystemVisualizer.activeAgentIcon
+            else -> null
+        }?.takeIf { !it.isRecycled }
+
+        val targetArtAlpha = if (apertureArt != null) 235f else 0f
+        apertureArtAlpha += (targetArtAlpha - apertureArtAlpha) * 0.12f
+        val currentArtAlpha = apertureArtAlpha.toInt().coerceIn(0, 255)
 
         canvas.save()
         canvas.translate(w / 2f + shiftX, h / 2f + shiftY)
         canvas.rotate(currentRotationDeg)
 
-        // 1. Dead-center hero: Album Art (if music playing) OR flattened thematic OLED geometry
-        val albumArt = if (showMedia && SystemVisualizer.isMediaPlaying) SystemVisualizer.activeAlbumArt else null
-        val heroRadius = (min(effW, effH) * 0.24f).coerceIn(68f * density, 130f * density)
+        val minDim = min(effW, effH)
+        val heroRadius = (minDim * if (isHorizontalLayout) 0.36f else 0.34f).coerceIn(92f * density, 180f * density)
+        val apertureRadius = (heroRadius * 0.34f + bassPulse * 0.25f).coerceIn(34f * density, 74f * density)
 
-        if (albumArt != null && !albumArt.isRecycled) {
-            drawCenteredAlbumArt(canvas, albumArt, heroRadius, accent, breathe)
-        } else {
-            when (themeKey) {
-                "HEX_LATTICE" -> drawHexLatticeAod(canvas, heroRadius, accent, breathe)
-                "PRISMATIC_DELTA" -> drawPrismaticDeltaAod(canvas, heroRadius, accent, breathe)
-                "CUBOID_BLACK_SUN" -> drawCuboidBlackSunAod(canvas, heroRadius, accent, breathe)
-                else -> drawOrbitalStarAod(canvas, heroRadius, accent, breathe)
-            }
+        // 1. Wallpaper-matched sacred geometry core + multi-pass bloom
+        when (themeKey) {
+            "HEX_LATTICE" -> drawHexLatticeCore(canvas, heroRadius, apertureRadius, palette, breathe, bassPulse, apertureArt, currentArtAlpha)
+            "PRISMATIC_DELTA" -> drawPrismaticDeltaCore(canvas, heroRadius, apertureRadius, palette, breathe, bassPulse, apertureArt, currentArtAlpha)
+            "CUBOID_BLACK_SUN" -> drawCuboidBlackSunCore(canvas, heroRadius, apertureRadius, palette, breathe, bassPulse, apertureArt, currentArtAlpha)
+            else -> drawOrbitalStarCore(canvas, heroRadius, apertureRadius, palette, breathe, bassPulse, apertureArt, currentArtAlpha)
         }
 
-        // 2. Playing-card symmetric corner indices (top-left + 180-deg mirrored bottom-right)
-        val padX = 24f * density
+        // 2. Clean docked/charging HUD (landscape desk-stand vs portrait)
+        drawDockedHud(canvas, effW, effH, isHorizontalLayout, accent, secondary, tertiary, isMedia)
+
+        canvas.restore()
+    }
+
+    /** Draws album art or cloud AI app icon clipped cleanly inside the circular core aperture. */
+    private fun drawCircularApertureArt(canvas: Canvas, bmp: Bitmap, apertureRadius: Float, accent: Int, alpha: Int) {
+        if (alpha <= 5) return
+        val srcW = bmp.width
+        val srcH = bmp.height
+        val minSide = min(srcW, srcH)
+        val srcX = (srcW - minSide) / 2
+        val srcY = (srcH - minSide) / 2
+        artSrcRect.set(srcX, srcY, srcX + minSide, srcY + minSide)
+        val drawR = apertureRadius * 1.04f
+        artDstRect.set(-drawR, -drawR, drawR, drawR)
+
+        cachedClipPath.reset()
+        cachedClipPath.addCircle(0f, 0f, apertureRadius, Path.Direction.CW)
+
+        canvas.save()
+        canvas.clipPath(cachedClipPath)
+        artPaint.alpha = alpha
+        canvas.drawBitmap(bmp, artSrcRect, artDstRect, artPaint)
+        canvas.restore()
+
+        // Cybernetic aperture rim matching AvatarWallpaperService
+        strokePaint.color = Color.argb((alpha * 0.72f).toInt().coerceIn(0, 255), Color.red(accent), Color.green(accent), Color.blue(accent))
+        strokePaint.strokeWidth = 2.2f * density
+        canvas.drawCircle(0f, 0f, apertureRadius, strokePaint)
+    }
+
+    private fun buildHollowSacredStarPath(
+        path: Path,
+        outerRadius: Float,
+        waistFactor: Float,
+        innerTipRadius: Float,
+        innerWaistRadius: Float
+    ) {
+        path.reset()
+        val w = outerRadius * waistFactor
+        // Outer 4-point sparkle (CW)
+        path.moveTo(0f, -outerRadius)
+        path.quadTo(w * 0.45f, -w * 0.45f, outerRadius, 0f)
+        path.quadTo(w * 0.45f, w * 0.45f, 0f, outerRadius)
+        path.quadTo(-w * 0.45f, w * 0.45f, -outerRadius, 0f)
+        path.quadTo(-w * 0.45f, -w * 0.45f, 0f, -outerRadius)
+        path.close()
+
+        // Inner aperture cutout (CCW via EVEN_ODD fill)
+        path.fillType = Path.FillType.EVEN_ODD
+        path.moveTo(0f, -innerTipRadius)
+        path.quadTo(innerWaistRadius * 0.55f, -innerWaistRadius * 0.55f, innerTipRadius, 0f)
+        path.quadTo(innerWaistRadius * 0.55f, innerWaistRadius * 0.55f, 0f, innerTipRadius)
+        path.quadTo(-innerWaistRadius * 0.55f, innerWaistRadius * 0.55f, -innerTipRadius, 0f)
+        path.quadTo(-innerWaistRadius * 0.55f, -innerWaistRadius * 0.55f, 0f, -innerTipRadius)
+        path.close()
+    }
+
+    /** Theme 1: Orbital Star — Wallpaper-matched hollow ✧ star + bloom + circular aperture */
+    private fun drawOrbitalStarCore(
+        canvas: Canvas,
+        heroRadius: Float,
+        apertureRadius: Float,
+        palette: IntArray,
+        breathe: Float,
+        bassPulse: Float,
+        apertureArt: Bitmap?,
+        artAlpha: Int
+    ) {
+        val coreRadius = heroRadius + bassPulse * 0.45f
+        val innerWaist = apertureRadius * 1.02f
+        val innerTip = coreRadius * 0.54f
+
+        // Subtle orbital resonance rings
+        strokePaint.strokeWidth = 1.3f * density
+        strokePaint.color = Color.argb((42 + (breathe * 32).toInt()).coerceIn(0, 255), Color.red(palette[1]), Color.green(palette[1]), Color.blue(palette[1]))
+        canvas.drawCircle(0f, 0f, heroRadius * (0.78f + breathe * 0.04f), strokePaint)
+        strokePaint.color = Color.argb((26 + (breathe * 24).toInt()).coerceIn(0, 255), Color.red(palette[0]), Color.green(palette[0]), Color.blue(palette[0]))
+        canvas.drawCircle(0f, 0f, heroRadius * (1.02f + breathe * 0.05f), strokePaint)
+
+        // Aperture artwork underneath the hollow star frame
+        if (apertureArt != null && artAlpha > 5) {
+            drawCircularApertureArt(canvas, apertureArt, apertureRadius, palette[0], artAlpha)
+        }
+
+        // Multi-pass volumetric bloom
+        val bloomAlphas = intArrayOf(24, 42, 68, 105)
+        val bloomOffsets = floatArrayOf(heroRadius * 0.62f, heroRadius * 0.40f, heroRadius * 0.22f, heroRadius * 0.09f)
+        for (i in 0 until 4) {
+            val c = palette[(3 - i) % palette.size]
+            fillPaint.color = Color.argb(bloomAlphas[i], Color.red(c), Color.green(c), Color.blue(c))
+            buildHollowSacredStarPath(
+                path = cachedPath,
+                outerRadius = coreRadius + bloomOffsets[i] + breathe * 8f * density,
+                waistFactor = 0.36f,
+                innerTipRadius = innerTip + bloomOffsets[i] * 0.22f,
+                innerWaistRadius = innerWaist
+            )
+            canvas.drawPath(cachedPath, fillPaint)
+        }
+
+        // Crisp luminous star core
+        fillPaint.color = Color.argb(242, 248, 251, 255)
+        buildHollowSacredStarPath(
+            path = cachedPath,
+            outerRadius = coreRadius,
+            waistFactor = 0.36f,
+            innerTipRadius = innerTip,
+            innerWaistRadius = innerWaist
+        )
+        canvas.drawPath(cachedPath, fillPaint)
+
+        // Rotating satellite nodes
+        val nodeColor = palette[0]
+        fillPaint.color = Color.argb((175 + (breathe * 60).toInt()).coerceIn(0, 255), Color.red(nodeColor), Color.green(nodeColor), Color.blue(nodeColor))
+        for (i in 0 until 3) {
+            val a = phase * 0.35f + i * (2f * PI.toFloat() / 3f)
+            canvas.drawCircle(cos(a) * heroRadius * 0.92f, sin(a) * heroRadius * 0.92f, 2.8f * density, fillPaint)
+        }
+    }
+
+    /** Theme 2: Hex Lattice — Stage-lit double-bevel honeycomb + radial spokes + circular aperture */
+    private fun drawHexLatticeCore(
+        canvas: Canvas,
+        heroRadius: Float,
+        apertureRadius: Float,
+        palette: IntArray,
+        breathe: Float,
+        bassPulse: Float,
+        apertureArt: Bitmap?,
+        artAlpha: Int
+    ) {
+        fun buildHexPath(cx: Float, cy: Float, rad: Float, rotDeg: Float = -30f) {
+            cachedPath.reset()
+            for (i in 0 until 6) {
+                val a = Math.toRadians((60.0 * i) + rotDeg)
+                val px = cx + (cos(a) * rad).toFloat()
+                val py = cy + (sin(a) * rad).toFloat()
+                if (i == 0) cachedPath.moveTo(px, py) else cachedPath.lineTo(px, py)
+            }
+            cachedPath.close()
+        }
+
+        val cellR = heroRadius * 0.50f + bassPulse * 0.25f
+        val ringDist = cellR * sqrt(3f)
+        val slowSpin = phase * 4f
+
+        // 1. Stage-lit outer honeycomb facets (translucent fill + crisp neon bevel + inner echo)
+        for (i in 0 until 6) {
+            val a = Math.toRadians(60.0 * i + slowSpin)
+            val hx = (cos(a) * ringDist).toFloat()
+            val hy = (sin(a) * ringDist).toFloat()
+            val facetColor = palette[i % 3]
+
+            fillPaint.color = Color.argb((26 + (breathe * 22).toInt()).coerceIn(0, 255), Color.red(facetColor), Color.green(facetColor), Color.blue(facetColor))
+            buildHexPath(hx, hy, cellR * 0.86f)
+            canvas.drawPath(cachedPath, fillPaint)
+
+            strokePaint.strokeWidth = 2.1f * density
+            strokePaint.color = Color.argb((140 + (breathe * 70).toInt()).coerceIn(0, 255), Color.red(facetColor), Color.green(facetColor), Color.blue(facetColor))
+            canvas.drawPath(cachedPath, strokePaint)
+
+            strokePaint.strokeWidth = 1.0f * density
+            strokePaint.color = Color.argb(95, 235, 244, 255)
+            buildHexPath(hx, hy, cellR * 0.68f)
+            canvas.drawPath(cachedPath, strokePaint)
+        }
+
+        // 2. Volumetric center bloom
+        for (i in 3 downTo 1) {
+            val c = palette[i % palette.size]
+            fillPaint.color = Color.argb(32 + (3 - i) * 24, Color.red(c), Color.green(c), Color.blue(c))
+            buildHexPath(0f, 0f, cellR * (1.04f + i * 0.16f + breathe * 0.04f))
+            canvas.drawPath(cachedPath, fillPaint)
+        }
+
+        // 3. Obsidian mother hex chamber + circular aperture art
+        fillPaint.color = Color.argb(245, 6, 8, 14)
+        buildHexPath(0f, 0f, cellR)
+        canvas.drawPath(cachedPath, fillPaint)
+
+        if (apertureArt != null && artAlpha > 5) {
+            drawCircularApertureArt(canvas, apertureArt, apertureRadius * 1.12f, palette[0], artAlpha)
+        }
+
+        // 4. Crisp luminous double-rimmed center hex frame
+        strokePaint.strokeWidth = 3.2f * density
+        strokePaint.color = Color.argb(242, 245, 250, 255)
+        buildHexPath(0f, 0f, cellR)
+        canvas.drawPath(cachedPath, strokePaint)
+
+        strokePaint.strokeWidth = 1.8f * density
+        strokePaint.color = Color.argb(225, Color.red(palette[0]), Color.green(palette[0]), Color.blue(palette[0]))
+        buildHexPath(0f, 0f, cellR * 1.09f)
+        canvas.drawPath(cachedPath, strokePaint)
+    }
+
+    /** Theme 3: Prismatic Delta — Glowing nested delta corridor + circular aperture */
+    private fun drawPrismaticDeltaCore(
+        canvas: Canvas,
+        heroRadius: Float,
+        apertureRadius: Float,
+        palette: IntArray,
+        breathe: Float,
+        bassPulse: Float,
+        apertureArt: Bitmap?,
+        artAlpha: Int
+    ) {
+        fun buildTri(rad: Float, inverted: Boolean = false) {
+            cachedPath.reset()
+            val sign = if (inverted) -1f else 1f
+            cachedPath.moveTo(0f, -rad * sign)
+            cachedPath.lineTo(rad * 0.866f, rad * 0.5f * sign)
+            cachedPath.lineTo(-rad * 0.866f, rad * 0.5f * sign)
+            cachedPath.close()
+        }
+
+        // Layered perspective bloom triangles
+        for (i in 0 until 4) {
+            val scale = 1.12f - i * 0.18f + breathe * 0.04f + (bassPulse * 0.002f)
+            val rad = heroRadius * scale
+            val c = palette[i % palette.size]
+            fillPaint.color = Color.argb(20 + i * 14, Color.red(c), Color.green(c), Color.blue(c))
+            buildTri(rad)
+            canvas.drawPath(cachedPath, fillPaint)
+
+            strokePaint.strokeWidth = (2.4f - i * 0.35f).coerceAtLeast(1.2f) * density
+            strokePaint.color = Color.argb((195 - i * 28).coerceIn(70, 240), Color.red(c), Color.green(c), Color.blue(c))
+            canvas.drawPath(cachedPath, strokePaint)
+        }
+
+        // Subtle inverted nabla frame
+        strokePaint.strokeWidth = 1.6f * density
+        strokePaint.color = Color.argb(145, Color.red(palette[1]), Color.green(palette[1]), Color.blue(palette[1]))
+        buildTri(heroRadius * 0.52f, inverted = true)
+        canvas.drawPath(cachedPath, strokePaint)
+
+        // Aperture artwork dead-center
+        if (apertureArt != null && artAlpha > 5) {
+            drawCircularApertureArt(canvas, apertureArt, apertureRadius, palette[0], artAlpha)
+        }
+    }
+
+    /** Theme 4: Cuboid Black Sun — Eclipse corona + luminous cuboid diamond frame + circular aperture */
+    private fun drawCuboidBlackSunCore(
+        canvas: Canvas,
+        heroRadius: Float,
+        apertureRadius: Float,
+        palette: IntArray,
+        breathe: Float,
+        bassPulse: Float,
+        apertureArt: Bitmap?,
+        artAlpha: Int
+    ) {
+        val sunR = heroRadius * 0.62f + bassPulse * 0.30f
+        val cubeOuter = heroRadius * (1.04f + breathe * 0.04f)
+
+        // 1. Eclipse corona bloom
+        for (i in 4 downTo 1) {
+            val c = palette[i % palette.size]
+            fillPaint.color = Color.argb(20 + (4 - i) * 18, Color.red(c), Color.green(c), Color.blue(c))
+            canvas.drawCircle(0f, 0f, sunR * (1.02f + i * 0.16f + breathe * 0.04f), fillPaint)
+        }
+
+        // 2. Outer isometric cuboid / diamond frame (ALWAYS visible around the black-sun aperture!)
+        val dy = cubeOuter * 0.5f
+        val dx = cubeOuter * 0.866f
+        cachedPath.reset()
+        cachedPath.moveTo(0f, -cubeOuter)
+        cachedPath.lineTo(dx, -dy)
+        cachedPath.lineTo(dx, dy)
+        cachedPath.lineTo(0f, cubeOuter)
+        cachedPath.lineTo(-dx, dy)
+        cachedPath.lineTo(-dx, -dy)
+        cachedPath.close()
+
+        fillPaint.color = Color.argb(34, Color.red(palette[0]), Color.green(palette[0]), Color.blue(palette[0]))
+        canvas.drawPath(cachedPath, fillPaint)
+        strokePaint.strokeWidth = 2.6f * density
+        strokePaint.color = Color.argb(230, Color.red(palette[0]), Color.green(palette[0]), Color.blue(palette[0]))
+        canvas.drawPath(cachedPath, strokePaint)
+
+        // Inner rotated diamond echo framing the eclipse disc
+        val diaR = cubeOuter * 0.94f
+        cachedPath.reset()
+        cachedPath.moveTo(0f, -diaR)
+        cachedPath.lineTo(diaR * 0.72f, 0f)
+        cachedPath.lineTo(0f, diaR)
+        cachedPath.lineTo(-diaR * 0.72f, 0f)
+        cachedPath.close()
+        strokePaint.strokeWidth = 1.6f * density
+        strokePaint.color = Color.argb(170, 240, 246, 255)
+        canvas.drawPath(cachedPath, strokePaint)
+
+        // 3. Black sun disc + rim
+        fillPaint.color = Color.BLACK
+        canvas.drawCircle(0f, 0f, sunR, fillPaint)
+        strokePaint.strokeWidth = 2.8f * density
+        strokePaint.color = Color.argb(242, 248, 251, 255)
+        canvas.drawCircle(0f, 0f, sunR, strokePaint)
+
+        // 4. Aperture artwork inside black sun, OR inner isometric cube spokes when idle
+        if (apertureArt != null && artAlpha > 5) {
+            drawCircularApertureArt(canvas, apertureArt, sunR * 0.84f, palette[0], artAlpha)
+        } else {
+            val s = sunR * 0.66f
+            val sdy = s * 0.5f
+            val sdx = s * 0.866f
+            cachedPath.reset()
+            cachedPath.moveTo(0f, -s)
+            cachedPath.lineTo(sdx, -sdy)
+            cachedPath.lineTo(sdx, sdy)
+            cachedPath.lineTo(0f, s)
+            cachedPath.lineTo(-sdx, sdy)
+            cachedPath.lineTo(-sdx, -sdy)
+            cachedPath.close()
+            cachedPath.moveTo(0f, 0f); cachedPath.lineTo(0f, s)
+            cachedPath.moveTo(0f, 0f); cachedPath.lineTo(sdx, -sdy)
+            cachedPath.moveTo(0f, 0f); cachedPath.lineTo(-sdx, -sdy)
+            strokePaint.strokeWidth = 2.2f * density
+            strokePaint.color = Color.argb((195 + (breathe * 55).toInt()).coerceIn(0, 255), Color.red(palette[1]), Color.green(palette[1]), Color.blue(palette[1]))
+            canvas.drawPath(cachedPath, strokePaint)
+        }
+    }
+
+    private fun drawDockedHud(
+        canvas: Canvas,
+        effW: Float,
+        effH: Float,
+        isHorizontal: Boolean,
+        accent: Int,
+        secondary: Int,
+        tertiary: Int,
+        isMedia: Boolean
+    ) {
+        val now = Date()
+        val padX = 28f * density
         val padY = 34f * density
         val halfW = effW / 2f - padX
         val halfH = effH / 2f - padY
 
-        drawPlayingCardCorner(canvas, -halfW, -halfH, accent, mirrored = false)
-        canvas.save()
-        canvas.rotate(180f)
-        drawPlayingCardCorner(canvas, -halfW, -halfH, accent, mirrored = true)
-        canvas.restore()
+        val title = if (isMedia) SystemVisualizer.activeMediaTitle else null
+        val artist = if (isMedia) SystemVisualizer.activeMediaArtist else null
 
-        canvas.restore()
-    }
+        if (isHorizontal) {
+            // Landscape desk-stand layout:
+            // Left stack: Upscaled Clock + Date + Now Playing (keeps center visualizer 100% unobstructed!)
+            var leftY = -18f * density
+            if (showClock) {
+                clockPaint.textAlign = Paint.Align.LEFT
+                clockPaint.textSize = 54f * density
+                canvas.drawText(timeFmt.format(now), -halfW, leftY, clockPaint)
+                leftY += 26f * density
 
-    private fun drawPlayingCardCorner(canvas: Canvas, x: Float, y: Float, accent: Int, mirrored: Boolean) {
-        val now = Date()
-        var cursorY = y + 20f * density
+                metaPaint.textAlign = Paint.Align.LEFT
+                metaPaint.textSize = 15f * density
+                metaPaint.color = Color.argb(215, 198, 216, 242)
+                canvas.drawText(dateFmt.format(now).uppercase(Locale.getDefault()), -halfW, leftY, metaPaint)
+                leftY += 28f * density
+            }
 
-        if (showClock) {
-            clockPaint.color = Color.argb(if (mirrored) 150 else 230, 232, 240, 255)
-            clockPaint.textSize = (if (mirrored) 18f else 26f) * density
-            canvas.drawText(timeFmt.format(now), x, cursorY, clockPaint)
-            cursorY += (if (mirrored) 15f else 18f) * density
-            if (!mirrored) {
-                metaPaint.color = Color.argb(165, 160, 186, 224)
-                canvas.drawText(dateFmt.format(now).uppercase(Locale.getDefault()), x, cursorY, metaPaint)
-                cursorY += 15f * density
+            if (!title.isNullOrBlank()) {
+                val trimTitle = if (title.length > 24) title.take(23) + "…" else title
+                trackPaint.textAlign = Paint.Align.LEFT
+                trackPaint.textSize = 14.5f * density
+                trackPaint.color = Color.argb(235, 240, 246, 255)
+                canvas.drawText("♪ $trimTitle", -halfW, leftY, trackPaint)
+                if (!artist.isNullOrBlank()) {
+                    val trimArtist = if (artist.length > 26) artist.take(25) + "…" else artist
+                    metaPaint.textAlign = Paint.Align.LEFT
+                    metaPaint.textSize = 12.5f * density
+                    metaPaint.color = Color.argb(205, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    canvas.drawText(trimArtist, -halfW, leftY + 18f * density, metaPaint)
+                }
+            }
+
+            // Right stack: High-contrast upscaled Battery % & Notif count
+            var rightY = -4f * density
+            if (showBattery) {
+                val bolt = if (cachedIsCharging) "⚡ " else ""
+                clockPaint.textAlign = Paint.Align.RIGHT
+                clockPaint.textSize = 26f * density
+                clockPaint.color = Color.argb(235, 240, 246, 255)
+                canvas.drawText("$bolt$cachedBatteryPct%", halfW, rightY, clockPaint)
+                rightY += 28f * density
+            }
+            if (showNotifs && cachedNotifCount > 0) {
+                metaPaint.textAlign = Paint.Align.RIGHT
+                metaPaint.textSize = 16f * density
+                metaPaint.color = Color.argb(235, Color.red(accent), Color.green(accent), Color.blue(accent))
+                val notifWord = if (cachedNotifCount == 1) "notif" else "notifs"
+                canvas.drawText("● $cachedNotifCount $notifWord", halfW, rightY, metaPaint)
+            }
+        } else {
+            // Portrait layout: Upscaled Clock/date top-left, Battery/notifs top-right, Now Playing bottom-center
+            if (showClock) {
+                clockPaint.textAlign = Paint.Align.LEFT
+                clockPaint.textSize = 48f * density
+                clockPaint.color = Color.argb(240, 240, 246, 255)
+                canvas.drawText(timeFmt.format(now), -halfW, -halfH + 40f * density, clockPaint)
+
+                metaPaint.textAlign = Paint.Align.LEFT
+                metaPaint.textSize = 14.5f * density
+                metaPaint.color = Color.argb(210, 198, 216, 242)
+                canvas.drawText(dateFmt.format(now).uppercase(Locale.getDefault()), -halfW, -halfH + 64f * density, metaPaint)
+            }
+
+            var rightY = -halfH + 34f * density
+            if (showBattery) {
+                val bolt = if (cachedIsCharging) "⚡ " else ""
+                clockPaint.textAlign = Paint.Align.RIGHT
+                clockPaint.textSize = 22f * density
+                clockPaint.color = Color.argb(235, 240, 246, 255)
+                canvas.drawText("$bolt$cachedBatteryPct%", halfW, rightY, clockPaint)
+                rightY += 24f * density
+            }
+            if (showNotifs && cachedNotifCount > 0) {
+                metaPaint.textAlign = Paint.Align.RIGHT
+                metaPaint.textSize = 15f * density
+                metaPaint.color = Color.argb(235, Color.red(accent), Color.green(accent), Color.blue(accent))
+                canvas.drawText("● $cachedNotifCount", halfW, rightY, metaPaint)
+            }
+
+            if (!title.isNullOrBlank()) {
+                val trimTitle = if (title.length > 34) title.take(33) + "…" else title
+                trackPaint.textAlign = Paint.Align.CENTER
+                trackPaint.textSize = 15f * density
+                trackPaint.color = Color.argb(235, 240, 246, 255)
+                val baseBottom = if (!artist.isNullOrBlank()) halfH - 24f * density else halfH - 8f * density
+                canvas.drawText("♪ $trimTitle", 0f, baseBottom, trackPaint)
+                if (!artist.isNullOrBlank()) {
+                    val trimArtist = if (artist.length > 38) artist.take(37) + "…" else artist
+                    metaPaint.textAlign = Paint.Align.CENTER
+                    metaPaint.textSize = 13f * density
+                    metaPaint.color = Color.argb(210, Color.red(accent), Color.green(accent), Color.blue(accent))
+                    canvas.drawText(trimArtist, 0f, halfH - 4f * density, metaPaint)
+                }
             }
         }
-
-        val infoParts = mutableListOf<String>()
-        if (showBattery) {
-            val bolt = if (cachedIsCharging) "⚡" else ""
-            infoParts.add("$bolt$cachedBatteryPct%")
-        }
-        if (showNotifs && cachedNotifCount > 0) {
-            infoParts.add("● $cachedNotifCount")
-        }
-        if (infoParts.isNotEmpty()) {
-            metaPaint.color = Color.argb(180, Color.red(accent), Color.green(accent), Color.blue(accent))
-            canvas.drawText(infoParts.joinToString("  "), x, cursorY, metaPaint)
-            cursorY += 16f * density
-        }
-
-        // Playing-card suit pip (✧)
-        pipPaint.color = Color.argb(190, Color.red(accent), Color.green(accent), Color.blue(accent))
-        pipPaint.textAlign = Paint.Align.LEFT
-        canvas.drawText("✧", x, cursorY, pipPaint)
-    }
-
-    private fun drawCenteredAlbumArt(canvas: Canvas, bmp: Bitmap, radius: Float, accent: Int, breathe: Float) {
-        val rect = RectF(-radius, -radius, radius, radius)
-        val corner = 18f * density
-
-        // Subtle OLED accent rim
-        strokePaint.color = Color.argb((120 + (breathe * 70).toInt()).coerceIn(0, 255), Color.red(accent), Color.green(accent), Color.blue(accent))
-        strokePaint.strokeWidth = 2.2f * density
-        val rimRect = RectF(-radius - 4f * density, -radius - 4f * density, radius + 4f * density, radius + 4f * density)
-        canvas.drawRoundRect(rimRect, corner + 3f * density, corner + 3f * density, strokePaint)
-
-        // Clipped rounded album art (dimmed slightly for OLED comfort)
-        canvas.save()
-        val clipPath = Path().apply { addRoundRect(rect, corner, corner, Path.Direction.CW) }
-        canvas.clipPath(clipPath)
-        artPaint.alpha = 215
-        canvas.drawBitmap(bmp, null, rect, artPaint)
-        canvas.restore()
-    }
-
-    /** Theme 1: Flattened OLED Orbital Star */
-    private fun drawOrbitalStarAod(canvas: Canvas, r: Float, accent: Int, breathe: Float) {
-        val alphaMain = (145 + (breathe * 65).toInt()).coerceIn(0, 255)
-        strokePaint.color = Color.argb(alphaMain, Color.red(accent), Color.green(accent), Color.blue(accent))
-        strokePaint.strokeWidth = 1.8f * density
-
-        // Outer breathing iris ring
-        canvas.drawCircle(0f, 0f, r * (0.92f + breathe * 0.06f), strokePaint)
-
-        // 4-point GHOST star
-        val star = Path().apply {
-            val outer = r * 0.72f
-            val inner = r * 0.19f
-            moveTo(0f, -outer)
-            lineTo(inner, -inner)
-            lineTo(outer, 0f)
-            lineTo(inner, inner)
-            lineTo(0f, outer)
-            lineTo(-inner, inner)
-            lineTo(-outer, 0f)
-            lineTo(-inner, -inner)
-            close()
-        }
-        canvas.drawPath(star, strokePaint)
-
-        // 3 subtle orbital satellite dots
-        fillPaint.color = Color.argb(alphaMain, Color.red(accent), Color.green(accent), Color.blue(accent))
-        for (i in 0 until 3) {
-            val a = phase * 0.35f + i * (2f * PI.toFloat() / 3f)
-            val ox = cos(a) * r * 1.12f
-            val oy = sin(a) * r * 1.12f
-            canvas.drawCircle(ox, oy, 2.5f * density, fillPaint)
-        }
-    }
-
-    /** Theme 2: Flattened OLED Hex Lattice */
-    private fun drawHexLatticeAod(canvas: Canvas, r: Float, accent: Int, breathe: Float) {
-        val alphaMain = (140 + (breathe * 70).toInt()).coerceIn(0, 255)
-        strokePaint.strokeWidth = 1.8f * density
-        strokePaint.color = Color.argb(alphaMain, Color.red(accent), Color.green(accent), Color.blue(accent))
-
-        fun drawHex(cx: Float, cy: Float, rad: Float) {
-            val p = Path()
-            for (i in 0 until 6) {
-                val a = Math.toRadians((60.0 * i) - 30.0)
-                val px = cx + (cos(a) * rad).toFloat()
-                val py = cy + (sin(a) * rad).toFloat()
-                if (i == 0) p.moveTo(px, py) else p.lineTo(px, py)
-            }
-            p.close()
-            canvas.drawPath(p, strokePaint)
-        }
-
-        val cellR = r * 0.44f
-        drawHex(0f, 0f, cellR * (0.96f + breathe * 0.06f))
-        strokePaint.color = Color.argb((alphaMain * 0.65f).toInt(), Color.red(accent), Color.green(accent), Color.blue(accent))
-        val dist = cellR * sqrt(3f)
-        for (i in 0 until 6) {
-            val a = Math.toRadians(60.0 * i)
-            drawHex((cos(a) * dist).toFloat(), (sin(a) * dist).toFloat(), cellR * 0.85f)
-        }
-    }
-
-    /** Theme 3: Flattened OLED Prismatic Delta */
-    private fun drawPrismaticDeltaAod(canvas: Canvas, r: Float, accent: Int, breathe: Float) {
-        val alphaMain = (145 + (breathe * 65).toInt()).coerceIn(0, 255)
-        strokePaint.strokeWidth = 1.9f * density
-
-        for (i in 0 until 3) {
-            val scale = 1.0f - i * 0.28f + breathe * 0.04f
-            val rad = r * scale
-            strokePaint.color = Color.argb((alphaMain * (1f - i * 0.22f)).toInt().coerceIn(40, 255), Color.red(accent), Color.green(accent), Color.blue(accent))
-            val tri = Path().apply {
-                moveTo(0f, -rad)
-                lineTo(rad * 0.866f, rad * 0.5f)
-                lineTo(-rad * 0.866f, rad * 0.5f)
-                close()
-            }
-            canvas.drawPath(tri, strokePaint)
-        }
-        // Subtle inverted nabla inner accent
-        strokePaint.color = Color.argb(120, Color.red(accent), Color.green(accent), Color.blue(accent))
-        val inv = r * 0.34f
-        val nabla = Path().apply {
-            moveTo(0f, inv)
-            lineTo(inv * 0.866f, -inv * 0.5f)
-            lineTo(-inv * 0.866f, -inv * 0.5f)
-            close()
-        }
-        canvas.drawPath(nabla, strokePaint)
-    }
-
-    /** Theme 4: Flattened OLED Cuboid Black Sun */
-    private fun drawCuboidBlackSunAod(canvas: Canvas, r: Float, accent: Int, breathe: Float) {
-        val alphaMain = (145 + (breathe * 65).toInt()).coerceIn(0, 255)
-        strokePaint.strokeWidth = 1.8f * density
-        strokePaint.color = Color.argb(alphaMain, Color.red(accent), Color.green(accent), Color.blue(accent))
-
-        // Black-sun outer halo
-        canvas.drawCircle(0f, 0f, r * (0.94f + breathe * 0.05f), strokePaint)
-
-        // Minimalist isometric wireframe cube inside
-        val s = r * 0.56f
-        val dy = s * 0.5f
-        val dx = s * 0.866f
-        val cube = Path().apply {
-            moveTo(0f, -s)
-            lineTo(dx, -dy)
-            lineTo(dx, dy)
-            lineTo(0f, s)
-            lineTo(-dx, dy)
-            lineTo(-dx, -dy)
-            close()
-            moveTo(0f, 0f); lineTo(0f, s)
-            moveTo(0f, 0f); lineTo(dx, -dy)
-            moveTo(0f, 0f); lineTo(-dx, -dy)
-        }
-        canvas.drawPath(cube, strokePaint)
     }
 }

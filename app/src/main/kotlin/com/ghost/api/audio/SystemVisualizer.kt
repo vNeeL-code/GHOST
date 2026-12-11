@@ -57,8 +57,12 @@ object SystemVisualizer {
         private set
     private var activeMediaArtColors: IntArray? = null
 
-    // Active Media Session Album Art & Playback State
+    // Active Media Session Album Art, Track Info & Playback State
     var activeAlbumArt: Bitmap? = null
+        private set
+    @Volatile var activeMediaTitle: String? = null
+        private set
+    @Volatile var activeMediaArtist: String? = null
         private set
     @Volatile var isMediaPlaying: Boolean = false
         private set
@@ -429,6 +433,8 @@ object SystemVisualizer {
             } else if (state?.state == PlaybackState.STATE_STOPPED || state?.state == PlaybackState.STATE_PAUSED) {
                 activeMediaArtColors = null
                 activeAlbumArt = null
+                activeMediaTitle = null
+                activeMediaArtist = null
                 if (!isAudioActive) {
                     if (fgBrand != null) {
                         applyAiBrandColor(currentFg!!, fgBrand)
@@ -695,6 +701,9 @@ object SystemVisualizer {
     }
 
     private fun extractColorsFromMetadata(metadata: MediaMetadata?) {
+        activeMediaTitle = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)?.takeIf { it.isNotBlank() }
+        activeMediaArtist = (metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST))?.takeIf { it.isNotBlank() }
         var bitmap = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART) 
             ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
             ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_DISPLAY_ICON)

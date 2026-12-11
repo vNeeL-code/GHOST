@@ -119,10 +119,10 @@
                 android:resource="@xml/voice_interaction_service" />
         </service>
 
-        <!-- PLAYING-CARD OLED ALWAYS-ON DISPLAY (NATIVE SCREEN SAVER) -->
+        <!-- DESK DOCK / SCREEN SAVER (NATIVE ANDROID DREAM SERVICE) -->
         <service
             android:name=".ui.aod.GhostDreamService"
-            android:label="✧ GHOST AOD"
+            android:label="✧ GHOST Screen Saver"
             android:permission="android.permission.BIND_DREAM_SERVICE"
             android:exported="true">
             <intent-filter>

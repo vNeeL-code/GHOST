@@ -22,17 +22,13 @@ class GhostAodPreviewActivity : Activity() {
         super.onCreate(savedInstanceState)
 
         val prefs = getSharedPreferences(Constants.PREFS_NAME, Context.MODE_PRIVATE)
-        val brightnessPct = prefs.getInt(Constants.PREF_AOD_BRIGHTNESS, 18).coerceIn(5, 30)
+        val brightnessPct = prefs.getInt(Constants.PREF_AOD_BRIGHTNESS, 25).coerceIn(5, 60)
         window.attributes = window.attributes.apply {
             screenBrightness = brightnessPct / 100f
         }
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
 
-        val view = GhostAodView(
-            context = this,
-            onBatteryGuardTripped = {},
-            onPocketCovered = { finish() }
-        ).apply {
+        val view = GhostAodView(context = this).apply {
             setOnClickListener { finish() }
         }
         aodView = view
