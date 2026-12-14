@@ -154,7 +154,7 @@ GHOST detects your device RAM on first launch, picks the right model core, and c
 | **Echo (Spine)** | < 5.5 | **Zero-LLM + Gecko-110M / Hash-256** | **Sub-ms Reflex** | approx 0 - 126mb | 4GB phones or RAM-Valve standby. Reflexes, offline QR & semantic routing with zero LLM load. |
 | **8GB Compact** | 5.5 - 10.5GB | **Gemma 4 E2B** | **5,120 tokens** | approx 1.72GB | Galaxy S21 / Pixel 8 / standard 8GB phones. Safe from Android LMK. |
 | **12GB Frontier** | 12 GB | **Gemma 4 E4B** | **6,144 tokens (6k)** | approx 3.90GB | REDMAGIC 10 Air / Galaxy S24 Ultra 12GB. MTP speculative decoding enabled. |
-| **16GB Ultra** | 14.5 - 20.0GB | **Gemma 4 E4B** | **8,192 tokens (8k)** | approx 5.10GB | REDMAGIC 9/10 Pro 16GB / OnePlus 12/13. 8k default KV budget (up to 32k in GHOST; 128k native model window). |
+| **16GB Ultra** | 16 GB | **Gemma 4 E4B** | **8,192 tokens (8k)** | approx 5.10GB | REDMAGIC 9/10 Pro 16GB / OnePlus 12/13. 8k default KV budget (up to 32k in GHOST; 128k native model window). |
 | **24GB Extreme** | 20.0GB | **Gemma 4 E4B** | **10,240 tokens (10k)** | approx 6.40GB | REDMAGIC 24GB / OnePlus 24GB. 10k default KV budget (up to 32k in GHOST; 128k native model window). |
 
 ---
