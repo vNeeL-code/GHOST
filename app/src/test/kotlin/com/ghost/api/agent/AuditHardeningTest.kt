@@ -93,4 +93,30 @@ class AuditHardeningTest {
             com.ghost.api.skills.SkillManager.parseFrontmatterDescription(inlineLines)
         )
     }
+
+    @Test
+    fun `GhostAgent trimAtWordBoundary avoids mid-word rollingMemory chops`() {
+        val sample = "• Operator: last night i brought home a sirloin steak and i gave a quarter to my cats"
+        val trimmed = GhostAgent.trimAtWordBoundary(sample, 80)
+        assertFalse("Should not end mid-word: '$trimmed'", trimmed.endsWith("to m"))
+        assertTrue(trimmed.length <= 80)
+        assertTrue(trimmed.endsWith("to"))
+    }
+
+    @Test
+    fun `GhostAgent alignKeptHistoryToUserStart never leaves orphan leading assistant turns`() {
+        val msgs = listOf(
+            AgentMessage("user", "u1"),
+            AgentMessage("assistant", "a1"),
+            AgentMessage("assistant", "a1-cont"),
+            AgentMessage("user", "u2"),
+            AgentMessage("assistant", "a2"),
+            AgentMessage("user", "u3"),
+            AgentMessage("assistant", "a3")
+        )
+        // keepCount=5 would naively land on a1-cont (index 2); stepping back to u1 or advancing keeps user-aligned start
+        val (toCompact, toKeep) = GhostAgent.alignKeptHistoryToUserStart(msgs, 5)
+        assertEquals("user", toKeep.first().role)
+        assertEquals(msgs.size, toCompact.size + toKeep.size)
+    }
 }

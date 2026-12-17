@@ -178,14 +178,22 @@ class GemmaNotificationListener : NotificationListenerService() {
         private val IGNORED_PACKAGES = setOf(
             "android",
             "com.android.systemui",
-            "com.android.providers.downloads"
+            "com.android.providers.downloads",
+            "com.google.android.gms"
+        )
+
+        private val NOISY_TITLE_REGEX = Regex(
+            """(?i)\b(screenshot\s+(?:saved|captured|taken)|screen\s+recording|usb\s+debugging|charging\s+(?:this\s+device\s+)?via\s+usb|android\s+system)\b"""
         )
 
         fun isIgnored(sbn: StatusBarNotification, selfPkg: String? = null): Boolean {
             val pkg = sbn.packageName
             if (pkg == selfPkg || pkg == "com.ghost.api" || pkg.contains("ghost", ignoreCase = true)) return true
             if (pkg in IGNORED_PACKAGES) return true
+            if (pkg.contains("screenshot", ignoreCase = true) || pkg.contains("screenrecord", ignoreCase = true)) return true
             if (sbn.isOngoing) return true // Filter out persistent foreground services (GHOST worker, USB, media)
+            val title = sbn.notification.extras?.getCharSequence(android.app.Notification.EXTRA_TITLE)?.toString() ?: ""
+            if (title.isNotBlank() && NOISY_TITLE_REGEX.containsMatchIn(title)) return true
             return false
         }
 

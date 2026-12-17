@@ -104,6 +104,12 @@ class GhostAgent(
     @Volatile private var pendingToolCompaction = false
     @Volatile private var activeTurnStepFlush: (() -> Unit)? = null
 
+    // Short-lived carryover of the last knowledge tool result so a mid-thread softReset()
+    // doesn't wipe findings the Operator is literally following up on in the very next turn.
+    @Volatile private var recentToolCarryoverName: String? = null
+    @Volatile private var recentToolCarryoverExcerpt: String? = null
+    @Volatile private var recentToolCarryoverTurnsLeft: Int = 0
+
     private fun extractTimerDurationLabel(params: String): String {
         val secFromKey = Regex("""(?i)\b(?:seconds?|secs?|duration)\s*[:=]\s*["']?(\d+)["']?""").find(params)?.groupValues?.get(1)?.toIntOrNull()
         val sec = secFromKey ?: com.ghost.api.hardware.SystemToolSet.parseDurationSeconds(params)
@@ -324,7 +330,8 @@ class GhostAgent(
     fun recordToolChars(charCount: Int) {
         // Track output token budget — defer compaction until the next safe turn boundary
         // under inferenceMutex so we never close the native Conversation while a tool call is on the C++ stack.
-        if (charCount > 1500) {
+        // Only flag heavy tool outputs (>4000 chars); normal search snippets should not wipe KV on the very next turn.
+        if (charCount > 4000) {
             pendingToolCompaction = true
         }
     }
@@ -674,172 +681,27 @@ class GhostAgent(
 
             var cleanResponse = sanitizeAgentOutput(rawResponse)
 
-            // 5B. Intent Bagger Safety Net:
-            // If the model did NOT execute a tool via LiteRT-LM reflection or fallback,
-            // but the incoming user message matched an actionable hardware/system/skill intent
-            // (or the model claimed in its text response that it completed it),
-            // auto-execute the intent directly so the physical Android/Skill action never silently drops!
+            // 5B. Intent Bagger Safety Net (extracted to keep suspend CFG lean & avoid kotlinc stack overflow):
             if (!toolExecutedInCurrentTurn && !isAutonomous && !isDream && baggedIntents.isNotEmpty()) {
-                val lowerMsg = message.lowercase(Locale.ROOT)
-                val lowerResp = cleanResponse.lowercase(Locale.ROOT)
-
-                // 0. Interactive Skill safety net (e.g., qr-code, interactive-map, mood-tracker, calculate-hash, kitchen-adventure)
-                val skillIntent = baggedIntents.firstOrNull { it.tool == "run_js" }
-                if (skillIntent != null) {
-                    Timber.i("GhostAgent: Safety net firing bagged interactive skill: ${skillIntent.paramsJson}")
-                    val res = mcpTool.execute_action("run_js", skillIntent.paramsJson)
-                    val out = res["result"] ?: res["output"]
-                    if (out != null && !res.containsKey("error")) {
-                        toolExecutedInCurrentTurn = true
-                        lastExecutedToolName = "run_js"
-                        lastExecutedToolResult = out
-                        // If model mistakenly said the skill wasn't loaded, replace with positive confirmation
-                        if (lowerResp.contains("isn't loaded") || lowerResp.contains("not available") || lowerResp.contains("can't directly")) {
-                            cleanResponse = "Here's that generated for you right now, ${Constants.getUserTitle(context)}."
-                        }
+                val safetyNetRes = runIntentBaggerSafetyNets(message, cleanResponse, baggedIntents)
+                if (safetyNetRes != null) {
+                    toolExecutedInCurrentTurn = true
+                    lastExecutedToolName = safetyNetRes.first
+                    lastExecutedToolResult = safetyNetRes.second
+                    if (safetyNetRes.third != null) {
+                        cleanResponse = safetyNetRes.third!!
                     }
                 }
+            }
 
-                // 1. Alarm safety net
-                val alarmIntent = if (!toolExecutedInCurrentTurn) baggedIntents.firstOrNull { it.tool == "alarm" } else null
-                if (alarmIntent != null) {
-                    val userWantedAlarm = lowerMsg.contains("alarm") || lowerMsg.contains("wake")
-                    val modelClaimsAlarm = lowerResp.contains("alarm") || lowerResp.contains("set") || lowerResp.contains("done")
-                    if (userWantedAlarm || modelClaimsAlarm) {
-                        Timber.i("GhostAgent: Safety net firing bagged alarm: ${alarmIntent.paramsJson}")
-                        val res = mcpTool.execute_action("alarm", alarmIntent.paramsJson)
-                        toolExecutedInCurrentTurn = true
-                        lastExecutedToolName = "alarm"
-                        lastExecutedToolResult = res["output"] ?: res["result"] ?: "Alarm scheduled"
-                    }
-                }
-
-                // 2. Timer safety net
-                if (!toolExecutedInCurrentTurn) {
-                    val timerIntent = baggedIntents.firstOrNull { it.tool == "timer" }
-                    if (timerIntent != null) {
-                        val userWantedTimer = lowerMsg.contains("timer") || lowerMsg.contains("countdown")
-                        val modelClaimsTimer = lowerResp.contains("timer") || lowerResp.contains("set") || lowerResp.contains("done")
-                        if (userWantedTimer || modelClaimsTimer) {
-                            Timber.i("GhostAgent: Safety net firing bagged timer: ${timerIntent.paramsJson}")
-                            val res = mcpTool.execute_action("timer", timerIntent.paramsJson)
-                            toolExecutedInCurrentTurn = true
-                            lastExecutedToolName = "timer"
-                            lastExecutedToolResult = res["output"] ?: res["result"] ?: "Timer scheduled"
-                        }
-                    }
-                }
-
-                // 3. App Launch safety net
-                if (!toolExecutedInCurrentTurn) {
-                    val appIntent = baggedIntents.firstOrNull { it.tool == "app" || it.tool == "open_app" }
-                    if (appIntent != null) {
-                        val userWantedApp = lowerMsg.startsWith("open ") || lowerMsg.startsWith("launch ") ||
-                                            lowerMsg.contains("open the ") || lowerMsg.contains("launch the ") ||
-                                            lowerMsg.endsWith(" please")
-                        if (userWantedApp) {
-                            Timber.i("GhostAgent: Safety net firing bagged app: ${appIntent.paramsJson}")
-                            val res = mcpTool.execute_action("app", appIntent.paramsJson)
-                            toolExecutedInCurrentTurn = true
-                            lastExecutedToolName = "app"
-                            lastExecutedToolResult = res["output"] ?: res["result"] ?: "App launched"
-                        }
-                    }
-                }
-
-                // 4. Media transport safety net
-                if (!toolExecutedInCurrentTurn) {
-                    val mediaIntent = baggedIntents.firstOrNull { it.tool == "media" || it.tool == "music" }
-                    if (mediaIntent != null) {
-                        val userWantedMedia = lowerMsg.contains("pause") || lowerMsg.contains("play") ||
-                                              lowerMsg.contains("skip") || lowerMsg.contains("next") ||
-                                              lowerMsg.contains("previous")
-                        if (userWantedMedia) {
-                            Timber.i("GhostAgent: Safety net firing bagged media: ${mediaIntent.paramsJson}")
-                            val res = mcpTool.execute_command("music", mediaIntent.paramsJson)
-                            toolExecutedInCurrentTurn = true
-                            lastExecutedToolName = "music"
-                            lastExecutedToolResult = res["output"] ?: res["result"] ?: "Media dispatched"
-                        }
-                    }
-                }
-
-                // 5. Flashlight safety net
-                if (!toolExecutedInCurrentTurn) {
-                    val flashIntent = baggedIntents.firstOrNull { it.tool == "flashlight" }
-                    if (flashIntent != null) {
-                        val userWantedFlash = lowerMsg.contains("flashlight") || lowerMsg.contains("torch")
-                        if (userWantedFlash) {
-                            Timber.i("GhostAgent: Safety net firing bagged flashlight: ${flashIntent.paramsJson}")
-                            val res = mcpTool.execute_action("flashlight", flashIntent.paramsJson)
-                            toolExecutedInCurrentTurn = true
-                            lastExecutedToolName = "flashlight"
-                            lastExecutedToolResult = res["output"] ?: res["result"] ?: "Flashlight toggled"
-                        }
-                    }
-                }
-
-                // 6. Volume safety net
-                if (!toolExecutedInCurrentTurn) {
-                    val volumeIntent = baggedIntents.firstOrNull { it.tool == "volume" }
-                    if (volumeIntent != null) {
-                        val userWantedVol = lowerMsg.contains("volume") || lowerMsg.contains("mute") || lowerMsg.contains("sound")
-                        if (userWantedVol) {
-                            Timber.i("GhostAgent: Safety net firing bagged volume: ${volumeIntent.paramsJson}")
-                            val res = mcpTool.execute_command("volume", volumeIntent.paramsJson)
-                            toolExecutedInCurrentTurn = true
-                            lastExecutedToolName = "volume"
-                            lastExecutedToolResult = res["output"] ?: res["result"] ?: "Volume adjusted"
-                        }
-                    }
-                }
-
-                // 7. Status safety net
-                if (!toolExecutedInCurrentTurn) {
-                    val statusIntent = baggedIntents.firstOrNull { it.tool == "status" }
-                    if (statusIntent != null) {
-                        val userWantedStatus = lowerMsg.contains("status") || lowerMsg.contains("battery")
-                        if (userWantedStatus) {
-                            Timber.i("GhostAgent: Safety net firing bagged status")
-                            val res = mcpTool.execute_command("status", "")
-                            toolExecutedInCurrentTurn = true
-                            lastExecutedToolName = "status"
-                            lastExecutedToolResult = res["output"] ?: res["result"] ?: "Status checked"
-                        }
-                    }
-                }
-
-                // 8. Peer Consultation safety net
-                if (!toolExecutedInCurrentTurn) {
-                    val peerIntent = baggedIntents.firstOrNull { it.tool == "consult_peer" }
-                    if (peerIntent != null) {
-                        Timber.i("GhostAgent: Safety net firing bagged consult_peer: ${peerIntent.paramsJson}")
-                        val res = mcpTool.execute_action("consult_peer", peerIntent.paramsJson)
-                        val out = res["output"] ?: res["result"]
-                        if (!out.isNullOrBlank()) {
-                            toolExecutedInCurrentTurn = true
-                            lastExecutedToolName = "consult_peer"
-                            lastExecutedToolResult = out
-                            // Clear pre-tool stalling text so 5C Tool Continuation Pass synthesizes Gemini's output in Gemma's own voice
-                            cleanResponse = ""
-                        }
-                    }
-                }
-
-                // 9. Scheduled Tasks safety net
-                if (!toolExecutedInCurrentTurn) {
-                    val taskIntent = baggedIntents.firstOrNull { it.tool == "list_tasks" || it.tool == "cancel_task" }
-                    if (taskIntent != null) {
-                        Timber.i("GhostAgent: Safety net firing bagged ${taskIntent.tool}: ${taskIntent.paramsJson}")
-                        val res = mcpTool.execute_command(taskIntent.tool, taskIntent.paramsJson)
-                        val out = res["output"] ?: res["result"]
-                        if (!out.isNullOrBlank()) {
-                            toolExecutedInCurrentTurn = true
-                            lastExecutedToolName = taskIntent.tool
-                            lastExecutedToolResult = out
-                            cleanResponse = out
-                        }
-                    }
+            // 5B-bis. Hallucinated Search / Lyrics Promise Rescue (extracted to keep suspend CFG lean)
+            if (!toolExecutedInCurrentTurn && !isAutonomous && !isDream) {
+                val rescued = rescueHallucinatedSearchPromise(message, cleanResponse)
+                if (rescued != null) {
+                    toolExecutedInCurrentTurn = true
+                    lastExecutedToolName = "search"
+                    lastExecutedToolResult = rescued
+                    cleanResponse = ""
                 }
             }
 
@@ -977,6 +839,18 @@ class GhostAgent(
                 }
 
                 cleanResponse = sanitizeAgentOutput(rawResponse)
+            }
+
+            if (toolExecutedInCurrentTurn && isKnowledgeRetrievalTool && !lastExecutedToolResult.isNullOrBlank()) {
+                recentToolCarryoverName = lastExecutedToolName
+                recentToolCarryoverExcerpt = trimAtWordBoundary(lastExecutedToolResult!!.replace(Regex("""\s+"""), " ").trim(), 380)
+                recentToolCarryoverTurnsLeft = 2
+            } else if (recentToolCarryoverTurnsLeft > 0) {
+                recentToolCarryoverTurnsLeft--
+                if (recentToolCarryoverTurnsLeft == 0) {
+                    recentToolCarryoverName = null
+                    recentToolCarryoverExcerpt = null
+                }
             }
 
             // 5D. Cross-Turn State Attractor / Repetition Guard:
@@ -1305,8 +1179,9 @@ class GhostAgent(
         }
         val turnThreshold = if (maxTokens > 6000) 24 else if (maxTokens > 3000) 16 else 8
 
-        if (forceFromTool || count >= turnThreshold || turnsSinceKvFlush >= turnThreshold || estTokens > tokenThreshold) {
-            Timber.i("GhostAgent: Triggering compaction (forceFromTool=$forceFromTool, count=$count/$turnThreshold, turnsSinceFlush=$turnsSinceKvFlush/$turnThreshold, estTokens=$estTokens/$tokenThreshold [native=$nativeTokens])")
+        val shouldForceFromTool = forceFromTool && estTokens > (tokenThreshold * 0.70f).toInt()
+        if (shouldForceFromTool || count >= turnThreshold || turnsSinceKvFlush >= turnThreshold || estTokens > tokenThreshold) {
+            Timber.i("GhostAgent: Triggering compaction (forceFromTool=$shouldForceFromTool, count=$count/$turnThreshold, turnsSinceFlush=$turnsSinceKvFlush/$turnThreshold, estTokens=$estTokens/$tokenThreshold [native=$nativeTokens])")
             compactMemory(force = true)
         }
     }
@@ -1314,15 +1189,13 @@ class GhostAgent(
     private suspend fun compactMemory(force: Boolean = false) {
         try {
             val toCompact = synchronized(_conversationHistory) {
-                if (_conversationHistory.size > 8) {
-                    val old = _conversationHistory.dropLast(8)
-                    val keep = _conversationHistory.takeLast(8)
-                    _conversationHistory.clear()
-                    _conversationHistory.addAll(keep)
-                    old
-                } else if (force && _conversationHistory.size > 4) {
-                    val old = _conversationHistory.dropLast(4)
-                    val keep = _conversationHistory.takeLast(4)
+                val desiredKeep = when {
+                    _conversationHistory.size > 8 -> 8
+                    force && _conversationHistory.size > 4 -> 4
+                    else -> _conversationHistory.size
+                }
+                if (desiredKeep < _conversationHistory.size) {
+                    val (old, keep) = alignKeptHistoryToUserStart(_conversationHistory, desiredKeep)
                     _conversationHistory.clear()
                     _conversationHistory.addAll(keep)
                     old
@@ -1333,12 +1206,13 @@ class GhostAgent(
 
             if (toCompact.isNotEmpty()) {
                 val assistantCallSign = getAssistantCallSign()
-                rollingMemory = SessionMemoryCompactor.compactOldMessages(
+                val compacted = SessionMemoryCompactor.compactOldMessages(
                     messagesToCompact = toCompact,
                     currentMemory = rollingMemory,
                     llmEngine = llmEngine,
                     assistantCallSign = assistantCallSign
-                ).take(800).trim()
+                )
+                rollingMemory = trimAtWordBoundary(compacted, 800)
             }
 
             if (toCompact.isNotEmpty() || force) {
@@ -1411,7 +1285,10 @@ class GhostAgent(
         val basePrompt = contextManager.buildSystemPrompt(context, rollingMemory.ifBlank { null }, skillManager)
         val oldMemory = memoryManager.getCompactedSessionMemory().take(600).trim()
         val longTermMemoryPatch = if (oldMemory.isNotBlank()) "## Long-Term Memory\n$oldMemory\n\n" else ""
-        return longTermMemoryPatch + basePrompt + recentDialogue
+        val toolCarryoverPatch = if (recentToolCarryoverTurnsLeft > 0 && !recentToolCarryoverExcerpt.isNullOrBlank()) {
+            "\n\n## Recent Tool Findings (${recentToolCarryoverName ?: "tool"})\n$recentToolCarryoverExcerpt"
+        } else ""
+        return longTermMemoryPatch + basePrompt + recentDialogue + toolCarryoverPatch
     }
 
     private suspend fun tryExecuteFallbackTool(rawResponse: String): String? {
@@ -2098,6 +1975,146 @@ class GhostAgent(
         }.trimEnd()
     }
 
+    /**
+     * Runs deterministic IntentBagger safety nets (0-9) when the model did not invoke a tool natively.
+     * Returns `Triple(toolName, toolResult, optionalCleanResponseOverride)` or `null` if no net fired.
+     */
+    private fun runIntentBaggerSafetyNets(
+        message: String,
+        cleanResponse: String,
+        baggedIntents: List<IntentBagger.BaggedIntent>
+    ): Triple<String, String, String?>? {
+        val lowerMsg = message.lowercase(Locale.ROOT)
+        val lowerResp = cleanResponse.lowercase(Locale.ROOT)
+
+        baggedIntents.firstOrNull { it.tool == "run_js" }?.let { skillIntent ->
+            Timber.i("GhostAgent: Safety net firing bagged interactive skill: ${skillIntent.paramsJson}")
+            val res = mcpTool.execute_action("run_js", skillIntent.paramsJson)
+            val out = res["result"] ?: res["output"]
+            if (out != null && !res.containsKey("error")) {
+                val overrideResp = if (lowerResp.contains("isn't loaded") || lowerResp.contains("not available") || lowerResp.contains("can't directly")) {
+                    "Here's that generated for you right now, ${Constants.getUserTitle(context)}."
+                } else null
+                return Triple("run_js", out, overrideResp)
+            }
+        }
+
+        baggedIntents.firstOrNull { it.tool == "alarm" }?.let { alarmIntent ->
+            val userWantedAlarm = lowerMsg.contains("alarm") || lowerMsg.contains("wake")
+            val modelClaimsAlarm = lowerResp.contains("alarm") || lowerResp.contains("set") || lowerResp.contains("done")
+            if (userWantedAlarm || modelClaimsAlarm) {
+                Timber.i("GhostAgent: Safety net firing bagged alarm: ${alarmIntent.paramsJson}")
+                val res = mcpTool.execute_action("alarm", alarmIntent.paramsJson)
+                return Triple("alarm", res["output"] ?: res["result"] ?: "Alarm scheduled", null)
+            }
+        }
+
+        baggedIntents.firstOrNull { it.tool == "timer" }?.let { timerIntent ->
+            val userWantedTimer = lowerMsg.contains("timer") || lowerMsg.contains("countdown")
+            val modelClaimsTimer = lowerResp.contains("timer") || lowerResp.contains("set") || lowerResp.contains("done")
+            if (userWantedTimer || modelClaimsTimer) {
+                Timber.i("GhostAgent: Safety net firing bagged timer: ${timerIntent.paramsJson}")
+                val res = mcpTool.execute_action("timer", timerIntent.paramsJson)
+                return Triple("timer", res["output"] ?: res["result"] ?: "Timer scheduled", null)
+            }
+        }
+
+        baggedIntents.firstOrNull { it.tool == "app" || it.tool == "open_app" }?.let { appIntent ->
+            val userWantedApp = lowerMsg.startsWith("open ") || lowerMsg.startsWith("launch ") ||
+                lowerMsg.contains("open the ") || lowerMsg.contains("launch the ") ||
+                lowerMsg.endsWith(" please")
+            if (userWantedApp) {
+                Timber.i("GhostAgent: Safety net firing bagged app: ${appIntent.paramsJson}")
+                val res = mcpTool.execute_action("app", appIntent.paramsJson)
+                return Triple("app", res["output"] ?: res["result"] ?: "App launched", null)
+            }
+        }
+
+        baggedIntents.firstOrNull { it.tool == "media" || it.tool == "music" }?.let { mediaIntent ->
+            val userWantedMedia = lowerMsg.contains("pause") || lowerMsg.contains("play") ||
+                lowerMsg.contains("skip") || lowerMsg.contains("next") ||
+                lowerMsg.contains("previous")
+            if (userWantedMedia) {
+                Timber.i("GhostAgent: Safety net firing bagged media: ${mediaIntent.paramsJson}")
+                val res = mcpTool.execute_command("music", mediaIntent.paramsJson)
+                return Triple("music", res["output"] ?: res["result"] ?: "Media dispatched", null)
+            }
+        }
+
+        baggedIntents.firstOrNull { it.tool == "flashlight" }?.let { flashIntent ->
+            if (lowerMsg.contains("flashlight") || lowerMsg.contains("torch")) {
+                Timber.i("GhostAgent: Safety net firing bagged flashlight: ${flashIntent.paramsJson}")
+                val res = mcpTool.execute_action("flashlight", flashIntent.paramsJson)
+                return Triple("flashlight", res["output"] ?: res["result"] ?: "Flashlight toggled", null)
+            }
+        }
+
+        baggedIntents.firstOrNull { it.tool == "volume" }?.let { volumeIntent ->
+            if (lowerMsg.contains("volume") || lowerMsg.contains("mute") || lowerMsg.contains("sound")) {
+                Timber.i("GhostAgent: Safety net firing bagged volume: ${volumeIntent.paramsJson}")
+                val res = mcpTool.execute_command("volume", volumeIntent.paramsJson)
+                return Triple("volume", res["output"] ?: res["result"] ?: "Volume adjusted", null)
+            }
+        }
+
+        baggedIntents.firstOrNull { it.tool == "status" }?.let {
+            if (lowerMsg.contains("status") || lowerMsg.contains("battery")) {
+                Timber.i("GhostAgent: Safety net firing bagged status")
+                val res = mcpTool.execute_command("status", "")
+                return Triple("status", res["output"] ?: res["result"] ?: "Status checked", null)
+            }
+        }
+
+        baggedIntents.firstOrNull { it.tool == "consult_peer" }?.let { peerIntent ->
+            Timber.i("GhostAgent: Safety net firing bagged consult_peer: ${peerIntent.paramsJson}")
+            val res = mcpTool.execute_action("consult_peer", peerIntent.paramsJson)
+            val out = res["output"] ?: res["result"]
+            if (!out.isNullOrBlank()) {
+                return Triple("consult_peer", out, "")
+            }
+        }
+
+        baggedIntents.firstOrNull { it.tool == "list_tasks" || it.tool == "cancel_task" }?.let { taskIntent ->
+            Timber.i("GhostAgent: Safety net firing bagged ${taskIntent.tool}: ${taskIntent.paramsJson}")
+            val res = mcpTool.execute_command(taskIntent.tool, taskIntent.paramsJson)
+            val out = res["output"] ?: res["result"]
+            if (!out.isNullOrBlank()) {
+                return Triple(taskIntent.tool, out, out)
+            }
+        }
+
+        return null
+    }
+
+    private fun rescueHallucinatedSearchPromise(message: String, cleanResponse: String): String? {
+        val lowerMsg = message.lowercase(Locale.ROOT)
+        val promisedSearch = cleanResponse.length < 280 && Regex(
+            """\b(i'?m going to search|i'?ll search|let me search|searching for the lyrics|pulling up the lyrics|look up the lyrics)\b""",
+            RegexOption.IGNORE_CASE
+        ).containsMatchIn(cleanResponse)
+        val askedForLyrics = Regex("""\blyrics?\b""", RegexOption.IGNORE_CASE).containsMatchIn(lowerMsg)
+        if (!promisedSearch && !askedForLyrics) return null
+
+        val activeTitle = com.ghost.api.audio.SystemVisualizer.activeMediaTitle
+        val activeArtist = com.ghost.api.audio.SystemVisualizer.activeMediaArtist
+        val query = when {
+            askedForLyrics && !activeTitle.isNullOrBlank() ->
+                listOfNotNull(activeTitle, activeArtist, "lyrics").joinToString(" ")
+            else -> {
+                val quoted = Regex(""""([^"]{3,80})"""").find(cleanResponse)?.groupValues?.get(1)
+                if (!quoted.isNullOrBlank()) {
+                    if (askedForLyrics || cleanResponse.contains("lyrics", ignoreCase = true)) "$quoted lyrics" else quoted
+                } else {
+                    message.trim().take(120)
+                }
+            }
+        }
+        if (query.isBlank()) return null
+        Timber.i("GhostAgent: Rescuing unexecuted search/lyrics promise with query='$query'")
+        val res = mcpTool.execute_action("search", JSONObject().put("query", query).toString())
+        return (res["output"] ?: res["result"])?.takeIf { it.isNotBlank() }
+    }
+
     private fun consumeSpokenBarks() {
         synchronized(recentReflexBarks) {
             recentReflexBarks.clear()
@@ -2106,6 +2123,49 @@ class GhostAgent(
     }
 
     companion object {
+        /**
+         * Trims text to at most [maxChars] without slicing mid-word (prefers last newline or space).
+         */
+        internal fun trimAtWordBoundary(text: String, maxChars: Int): String {
+            val trimmed = text.trim()
+            if (trimmed.length <= maxChars) return trimmed
+            val slice = trimmed.substring(0, maxChars)
+            val lastNewline = slice.lastIndexOf('\n')
+            if (lastNewline >= (maxChars * 0.65f).toInt()) {
+                return slice.substring(0, lastNewline).trimEnd()
+            }
+            val lastSpace = slice.lastIndexOf(' ')
+            return if (lastSpace >= (maxChars * 0.65f).toInt()) {
+                slice.substring(0, lastSpace).trimEnd()
+            } else {
+                slice.trimEnd()
+            }
+        }
+
+        /**
+         * Splits [history] into (toCompact, toKeep) targeting [keepCount] trailing messages while ensuring
+         * the kept tail never starts with orphaned `assistant` turns detached from their `user` prompt.
+         */
+        internal fun alignKeptHistoryToUserStart(
+            history: List<AgentMessage>,
+            keepCount: Int
+        ): Pair<List<AgentMessage>, List<AgentMessage>> {
+            if (history.size <= keepCount) return emptyList<AgentMessage>() to history.toList()
+            var splitIdx = history.size - keepCount
+            // Prefer stepping back 1 if the preceding message is the matching user turn;
+            // otherwise advance past leading orphan assistant messages.
+            if (history[splitIdx].role != "user") {
+                if (splitIdx > 0 && history[splitIdx - 1].role == "user") {
+                    splitIdx -= 1
+                } else {
+                    while (splitIdx < history.size && history[splitIdx].role != "user") {
+                        splitIdx++
+                    }
+                }
+            }
+            return history.subList(0, splitIdx).toList() to history.subList(splitIdx, history.size).toList()
+        }
+
         private val FALLBACK_TOOL_HEADER_REGEX = Regex(
             """(?:call:\s*)?(turnOnFlashlight|turnOffFlashlight|toggle_torch|toggleTorch|set_alarm|setAlarm|execute_command|executeCommand|execute_action|runMcpTool|run_js|runjs|load_skill|loadskill|search|execute_background_search|consult_peer|consultpeer|flashlight|open_app|openApp|launch_app|app|media|alarm|timer|set_edge_lights|search_files|list_files)\s*([{(])"""
         )
