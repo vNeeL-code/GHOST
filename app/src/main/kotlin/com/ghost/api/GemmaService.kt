@@ -114,9 +114,7 @@ class GemmaService : Service(), AgentPlatformCallbacks {
     val engine: LlmBackend?
         get() = engineRef.get()
 
-    fun isGemmaLoaded(): Boolean = engineRef.get()?.let { 
-        try { it.activeBackend != null } catch(e: Exception) { false }
-    } ?: false
+    fun isGemmaLoaded(): Boolean = engineLifecycleController.isGemmaLoaded()
 
     // RAM Suspension State: Tracks when engine was proactively suspended to free memory for games
     val isSuspendedDueToRam = java.util.concurrent.atomic.AtomicBoolean(false)
@@ -198,6 +196,70 @@ class GemmaService : Service(), AgentPlatformCallbacks {
         )
     }
 
+    internal val serviceIntentRouter: com.ghost.api.service.GhostServiceIntentRouter by lazy {
+        com.ghost.api.service.GhostServiceIntentRouter(
+            context = this,
+            serviceScope = serviceScope,
+            ioScope = scope,
+            isSystemReady = isSystemReady,
+            uiCallbackProvider = { uiCallback },
+            ttsManagerProvider = { if (::ttsManager.isInitialized) ttsManager else null },
+            ghostAgentProvider = { if (::ghostAgent.isInitialized) ghostAgent else null },
+            overlayManagerProvider = { if (::overlayManager.isInitialized) overlayManager else null },
+            ensureOverlayManager = {
+                if (!::overlayManager.isInitialized) {
+                    Timber.w("OverlayManager not initialized yet - forcing init")
+                    try {
+                        overlayManager = OverlayManager(this)
+                        setupOverlayManager()
+                    } catch (e: Exception) {
+                        Timber.e(e, "Failed to force init OverlayManager")
+                    }
+                }
+                if (::overlayManager.isInitialized) overlayManager else null
+            },
+            responseNotificationManagerProvider = { if (::responseNotificationManager.isInitialized) responseNotificationManager else null },
+            decodeAndDownsample = { path, maxDim -> decodeAndDownsample(path, maxDim) },
+            onInitializeEngine = { allowDownload -> initialize(allowDownload) },
+            onUpdateNotification = { updateNotification(it) },
+            onProcessQuery = { prompt, sessionId, fromUi, inputSource ->
+                processQuery(userPrompt = prompt, sessionId = sessionId, fromUi = fromUi, inputSource = inputSource)
+            }
+        )
+    }
+
+    internal val engineLifecycleController: com.ghost.api.service.GhostEngineLifecycleController by lazy {
+        com.ghost.api.service.GhostEngineLifecycleController(
+            context = this,
+            serviceScope = serviceScope,
+            ioScope = scope,
+            engineRef = engineRef,
+            engineMutex = engineMutex,
+            isSystemReady = _isSystemReady,
+            isSuspendedDueToRam = isSuspendedDueToRam,
+            modelDownloaderProvider = { modelDownloader },
+            uiCallbackProvider = { uiCallback },
+            mcpServerProvider = { mcpServer },
+            skillManagerProvider = { skillManager },
+            sensorFusionManagerProvider = { sensorFusionManager },
+            contextManagerProvider = { contextManager },
+            agentCallbacks = this@GemmaService,
+            ghostAgentProvider = { if (::ghostAgent.isInitialized) ghostAgent else null },
+            onGhostAgentReplaced = { ghostAgent = it },
+            onCancelInFlightJob = {
+                currentInFlightJob?.cancel()
+                currentInFlightJob = null
+            },
+            onClearInferenceState = {
+                isInferencing = false
+                currentInFlightQuery = null
+            },
+            onCancelThinking = { cancelThinking() },
+            onUpdateNotification = { updateNotification(it) },
+            onReportStatus = { reportStatus(it) }
+        )
+    }
+
     private fun setupNotificationChannel() {
         foregroundNotificationController.setupNotificationChannel()
     }
@@ -217,145 +279,7 @@ class GemmaService : Service(), AgentPlatformCallbacks {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        when (intent?.action) {
-            Constants.ACTION_RECOVER_MODEL, "com.ghost.api.ACTION_DOWNLOAD_MODEL" -> {
-                Timber.i("Manual model download / recovery requested by operator")
-                serviceScope.launch {
-                    initialize(allowDownload = true)
-                }
-            }
-            Constants.ACTION_QUERY -> {
-                val query = intent.getStringExtra(Constants.EXTRA_QUERY)
-                if (!query.isNullOrEmpty()) {
-                    scope.launch {
-                        if (!_isSystemReady.value) {
-                            Timber.w("Query received while initializing, waiting...")
-                            _isSystemReady.first { it }
-                        }
-                        processQuery(query)
-                    }
-                }
-            }
-            "com.ghost.api.ACTION_REMOTE_REPLY" -> {
-                val replyText = intent.getStringExtra("text")?.trim()
-                if (!replyText.isNullOrBlank()) {
-                    Timber.i("GemmaService: Processing Smartwatch/Notification direct reply: '${replyText.take(60)}'")
-                    scope.launch {
-                        processQuery(
-                            userPrompt = replyText,
-                            inputSource = com.ghost.api.logic.InputSource.USER_VOICE
-                        )
-                    }
-                }
-            }
-            "com.ghost.api.ACTION_TTS_SPEAK" -> {
-                val text = intent.getStringExtra("text")
-                if (!text.isNullOrEmpty() && ::ttsManager.isInitialized) {
-                    Timber.i("TTS replay: ${text.take(30)}...")
-                    ttsManager.speak(text)
-                }
-            }
-            "com.ghost.api.ACTION_CRON_PROMPT" -> {
-                val prompt = intent.getStringExtra("prompt")
-                if (!prompt.isNullOrEmpty()) {
-                    Timber.i("Cron prompt triggered: ${prompt.take(30)}...")
-                    scope.launch {
-                        processQuery(prompt)
-                    }
-                }
-            }
-            "com.ghost.api.ACTION_SHOW_OVERLAY" -> {
-                Timber.i("Received ACTION_SHOW_OVERLAY")
-                // Robust Init: If overlay manager isn't ready, try to init it immediately
-                if (!::overlayManager.isInitialized) {
-                    Timber.w("OverlayManager not initialized yet - forcing init")
-                    try {
-                        overlayManager = OverlayManager(this)
-                        setupOverlayManager()
-                    } catch (e: Exception) {
-                        Timber.e(e, "Failed to force init OverlayManager")
-                    }
-                }
-
-                if (::overlayManager.isInitialized) {
-                    android.os.Handler(android.os.Looper.getMainLooper()).post {
-                        try {
-                            overlayManager.toggle { query ->
-                                scope.launch {
-                                    val sessionId = UUID.randomUUID().toString()
-                                    processQuery(query, sessionId, fromUi = true, inputSource = com.ghost.api.logic.InputSource.OVERLAY)
-                                }
-                            }
-                        } catch (e: Exception) {
-                            Timber.e(e, "Failed to toggle overlay")
-                            com.ghost.api.ui.GhostHudDispatcher.show(this, "Overlay Error: ${e.message}")
-                        }
-                    }
-                } else {
-                    Timber.e("OverlayManager still not initialized after force init")
-                    com.ghost.api.ui.GhostHudDispatcher.show(this, "System still initializing... try again.")
-                }
-            }
-            "com.ghost.api.ACTION_SHARE_MEDIA" -> {
-                val imagePath = intent.getStringExtra("image_path")
-                    ?: SharedMediaHolder.pendingImagePath
-                val sharedQuery = intent.getStringExtra("query")
-                    ?: SharedMediaHolder.pendingQuery
-                SharedMediaHolder.clear()
-
-                if (!imagePath.isNullOrEmpty()) {
-                    val bitmap = decodeAndDownsample(imagePath, 1024)
-                    if (bitmap != null && ::ghostAgent.isInitialized) {
-                        ghostAgent.offerImage(bitmap, imagePath)
-                        updateNotification("Image ready ✨ ask me about it!")
-
-                        if (!sharedQuery.isNullOrEmpty()) {
-                            scope.launch {
-                                processQuery(sharedQuery, null, false)
-                            }
-                        } else {
-                            uiCallback?.onMessageAdded("[Shared Image]", isUser = true, image = bitmap, imageUri = imagePath)
-                        }
-                    } else if (bitmap == null) {
-                        Timber.e("Failed to decode shared image: $imagePath")
-                    } else {
-                        Timber.w("Agent not ready ✨ image dropped")
-                    }
-                } else {
-                    Timber.w("No image path in intent or SharedMediaHolder")
-                }
-            }
-
-            "com.ghost.api.ACTION_REQUEST_SCREENSHOT" -> {
-                Timber.i("Received screenshot request from Agent")
-                val accessService = GemmaAccessibilityService.instance
-                if (accessService != null) {
-                    // Trigger capture via Accessibility Service
-                    // Note: captureScreen accepts a callback (Bitmap?) -> Unit
-                    accessService.captureScreen { bitmap ->
-                        if (bitmap != null && ::ghostAgent.isInitialized) {
-                            val persistentPath = try {
-                                val dir = java.io.File(filesDir, "chat_images").apply { mkdirs() }
-                                val file = java.io.File(dir, "screen_${System.currentTimeMillis()}.jpg")
-                                java.io.FileOutputStream(file).use { out ->
-                                    bitmap.compress(android.graphics.Bitmap.CompressFormat.JPEG, 90, out)
-                                }
-                                file.absolutePath
-                            } catch (e: Exception) {
-                                null
-                            }
-                            ghostAgent.offerImage(bitmap, persistentPath)
-                            Timber.i("Agent screenshot captured and queued (path=$persistentPath)")
-                        } else {
-                            Timber.e("Agent screenshot failed (null bitmap)")
-                        }
-                    }
-                } else {
-                    Timber.w("Accessibility Service not connected. Cannot take screenshot.")
-                    // responseNotificationManager.showResponse("👁 Vision requires Accessibility Service.")
-                }
-            }
-        }
+        serviceIntentRouter.handleStartCommand(intent)
         return START_STICKY
     }
 
@@ -652,122 +576,17 @@ class GemmaService : Service(), AgentPlatformCallbacks {
      * Hot-reloads the inference backend live on the fly (AUTO, CPU, GPU, NPU, OFF)
      * without killing the foreground service or restarting the app.
      */
-    fun reloadWithBackend(backend: String) {
-        val prefs = getSharedPreferences(Constants.PREFS_NAME, android.content.Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString(Constants.PREF_USER_BACKEND, backend)
-            .putBoolean("force_cpu", false)
-            .putBoolean("is_initializing", false)
-            .putInt("init_crash_count", 0)
-            .apply()
-
-        serviceScope.launch {
-            try {
-                currentInFlightJob?.cancel()
-                currentInFlightJob = null
-            } catch (e: Exception) {
-                Timber.w(e, "Error cancelling in-flight job on backend reload")
-            }
-            cancelThinking()
-            isInferencing = false
-            currentInFlightQuery = null
-
-            if (backend == "OFF") {
-                unloadEngine()
-                _isSystemReady.value = true
-                updateNotification("GHOST Online (Engine OFF)")
-                reportStatus("Standby: Engine OFF")
-                withContext(Dispatchers.Main) {
-                    com.ghost.api.ui.GhostHudDispatcher.show(this@GemmaService, "Inference Engine OFF (RAM freed) 🍃")
-                }
-            } else {
-                updateNotification("Switching to $backend...")
-                initialize()
-                val ready = isGemmaLoaded() && ::ghostAgent.isInitialized && ghostAgent.isReady
-                _isSystemReady.value = ready
-                withContext(Dispatchers.Main) {
-                    val msg = if (ready) "Engine online on $backend 🚀" else "Engine failed to initialize on $backend ⚠️"
-                    com.ghost.api.ui.GhostHudDispatcher.show(this@GemmaService, msg)
-                }
-            }
-        }
-    }
+    fun reloadWithBackend(backend: String) = engineLifecycleController.reloadWithBackend(backend)
 
     /**
      * Hot-swaps the active model core (E4B, E2B, or ECHO spinal cord) live.
      */
-    fun reloadWithModel(modelCore: String) {
-        val hardwareTier = Constants.resolveHardwareModelTier(this)
-        val targetCore = when {
-            modelCore.equals("ECHO", ignoreCase = true) -> "ECHO"
-            hardwareTier == "ECHO" -> {
-                Timber.w("🛡️ Hardware constraint: Denying switch to $modelCore on 4GB ECHO tier.")
-                "ECHO"
-            }
-            hardwareTier == "E2B" && modelCore.equals("E4B", ignoreCase = true) -> {
-                Timber.w("🛡️ Hardware constraint: Denying switch to $modelCore on E2B tier.")
-                "E2B"
-            }
-            else -> modelCore
-        }
-        val prefs = getSharedPreferences(Constants.PREFS_NAME, android.content.Context.MODE_PRIVATE)
-        prefs.edit()
-            .putString(Constants.PREF_SELECTED_MODEL, targetCore)
-            .remove(Constants.PREF_LAST_KNOWN_MODEL_PATH)
-            .putBoolean("force_cpu", false)
-            .putBoolean("is_initializing", false)
-            .putInt("init_crash_count", 0)
-            .apply()
-
-        serviceScope.launch {
-            cancelThinking()
-            isInferencing = false
-            currentInFlightQuery = null
-            if (targetCore == "ECHO") {
-                unloadEngine()
-                _isSystemReady.value = true
-                isSuspendedDueToRam.set(false)
-                updateNotification("GHOST Online (Echo Mode)")
-                reportStatus("Echo Mode: Spinal Cord")
-                withContext(Dispatchers.Main) {
-                    com.ghost.api.ui.GhostHudDispatcher.show(this@GemmaService, "Echo Mode active (Spinal Cord) ⚡")
-                }
-                return@launch
-            }
-            updateNotification("Loading Gemma $targetCore...")
-            initialize(allowDownload = true)
-            val ready = isGemmaLoaded() && ::ghostAgent.isInitialized && ghostAgent.isReady
-            _isSystemReady.value = ready
-            withContext(Dispatchers.Main) {
-                val msg = if (ready) "Active model core: $targetCore 🧠" else if (modelDownloader.downloadStatus.value is ModelDownloader.DownloadState.Downloading) "Downloading $targetCore weights... 📥" else "Model $targetCore weights offline ⚠️"
-                com.ghost.api.ui.GhostHudDispatcher.show(this@GemmaService, msg)
-            }
-        }
-    }
+    fun reloadWithModel(modelCore: String) = engineLifecycleController.reloadWithModel(modelCore)
 
     /**
      * Explicitly starts a user-requested download of the active or specified model core.
      */
-    fun triggerModelDownload(modelCore: String? = null) {
-        serviceScope.launch {
-            if (modelDownloader.downloadStatus.value is ModelDownloader.DownloadState.Downloading) {
-                Timber.w("Model download already in progress")
-                return@launch
-            }
-            val hardwareTier = Constants.resolveHardwareModelTier(this@GemmaService)
-            val prefs = getSharedPreferences(Constants.PREFS_NAME, Context.MODE_PRIVATE)
-            var targetCore = modelCore ?: prefs.getString(Constants.PREF_SELECTED_MODEL, hardwareTier) ?: hardwareTier
-            if (hardwareTier == "E2B") {
-                targetCore = "E2B"
-            }
-            prefs.edit()
-                .putString(Constants.PREF_SELECTED_MODEL, targetCore)
-                .remove(Constants.PREF_LAST_KNOWN_MODEL_PATH)
-                .apply()
-            Timber.i("Manual model download initiated for: $targetCore (Hardware Tier: $hardwareTier)")
-            initialize(allowDownload = true)
-        }
-    }
+    fun triggerModelDownload(modelCore: String? = null) = engineLifecycleController.triggerModelDownload(modelCore)
 
     /**
      * Compacts session conversation history into semantic memory and resets the KV cache.
@@ -852,99 +671,7 @@ class GemmaService : Service(), AgentPlatformCallbacks {
      * Tier 4: Direct Service startActivity with FLAG_ACTIVITY_NEW_TASK.
      * Tier 5: Interactive heads-up notification with 1-tap browser intent action.
      */
-    fun openUrl(url: String): Boolean {
-        val targetUrl = if (!url.startsWith("http://", ignoreCase = true) && !url.startsWith("https://", ignoreCase = true)) {
-            "https://$url"
-        } else {
-            url
-        }
-        val uri = try {
-            android.net.Uri.parse(targetUrl)
-        } catch (e: Exception) {
-            Timber.e(e, "GemmaService: Failed to parse URL $targetUrl")
-            return false
-        }
-
-        // Tier 1: Dispatch through active foreground Activity if resumed
-        val uiHandled = uiCallback?.onOpenUrl(targetUrl) ?: false
-        if (uiHandled) {
-            Timber.i("GemmaService: URL opened via foreground Activity: $targetUrl")
-            return true
-        }
-
-        // Tier 2: PendingIntent with Android 14+ Background Activity Launch (BAL) bypass
-        var pendingIntentSucceeded = false
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            val pendingIntent = android.app.PendingIntent.getActivity(
-                this,
-                (System.currentTimeMillis() % 10000).toInt(),
-                intent,
-                android.app.PendingIntent.FLAG_UPDATE_CURRENT or android.app.PendingIntent.FLAG_IMMUTABLE
-            )
-            val options = android.app.ActivityOptions.makeBasic()
-            if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-                options.setPendingIntentBackgroundActivityStartMode(
-                    android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED
-                )
-            }
-            if (android.os.Build.VERSION.SDK_INT >= 35) {
-                try {
-                    val m = android.app.ActivityOptions::class.java.getMethod(
-                        "setPendingIntentCreatorBackgroundActivityStartMode",
-                        Int::class.javaPrimitiveType
-                    )
-                    m.invoke(options, android.app.ActivityOptions.MODE_BACKGROUND_ACTIVITY_START_ALLOWED)
-                } catch (_: Throwable) {}
-            }
-            pendingIntent.send(this, 0, null, null, null, null, options.toBundle())
-            Timber.i("GemmaService: URL dispatched via PendingIntent BAL bypass: $targetUrl")
-            pendingIntentSucceeded = true
-        } catch (e: Exception) {
-            Timber.w(e, "GemmaService: PendingIntent BAL bypass failed for $targetUrl")
-        }
-
-        // Tier 3: Privileged Accessibility Service context
-        var accessibilitySucceeded = false
-        val accessService = GemmaAccessibilityService.instance
-        if (accessService != null) {
-            try {
-                val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                    addCategory(Intent.CATEGORY_BROWSABLE)
-                    addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                }
-                accessService.startActivity(intent)
-                Timber.i("GemmaService: URL launched via AccessibilityService: $targetUrl")
-                accessibilitySucceeded = true
-            } catch (e: Exception) {
-                Timber.w(e, "GemmaService: AccessibilityService launch failed for $targetUrl")
-            }
-        }
-
-        // Tier 4: Direct Service context launch
-        var serviceSucceeded = false
-        try {
-            val intent = Intent(Intent.ACTION_VIEW, uri).apply {
-                addCategory(Intent.CATEGORY_BROWSABLE)
-                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            }
-            startActivity(intent)
-            Timber.i("GemmaService: URL launched via Service context: $targetUrl")
-            serviceSucceeded = true
-        } catch (e: Exception) {
-            Timber.w(e, "GemmaService: Direct startActivity failed for $targetUrl")
-        }
-
-        // Tier 5: Always post interactive heads-up notification so user has guaranteed instant 1-tap fallback
-        if (::responseNotificationManager.isInitialized) {
-            responseNotificationManager.showUrlNotification(targetUrl)
-        }
-
-        return pendingIntentSucceeded || accessibilitySucceeded || serviceSucceeded
-    }
+    fun openUrl(url: String): Boolean = serviceIntentRouter.openUrl(url)
 
     private fun getThermalSafetyState(thermalState: HardwarePropertiesManager.ThermalState): ThermalSafetyState {
         return when (thermalState) {
@@ -957,432 +684,8 @@ class GemmaService : Service(), AgentPlatformCallbacks {
 
     // Diary cycle: setupDiaryCron() → DiaryAlarmReceiver → startDiaryCycle() → generateOneShot → writeDiaryEntry + Calendar
 
-    private var initAttempts = 0
-    private suspend fun initialize(allowDownload: Boolean = true) {
-        val prefs = getSharedPreferences(Constants.PREFS_NAME, android.content.Context.MODE_PRIVATE)
-
-        // 1. EARLY CHECK: If user set backend to OFF, enter standalone mode immediately. Never search or download.
-        val userBackend = prefs.getString(Constants.PREF_USER_BACKEND, "AUTO")
-        if (userBackend == "OFF") {
-            Timber.i("🛑 User selected backend: OFF. Entering standalone mode (RAM freed).")
-            unloadEngine()
-            _isSystemReady.value = true
-            isSuspendedDueToRam.set(false)
-            prefs.edit().putBoolean("is_initializing", false).apply()
-            updateNotification("GHOST Online (Engine OFF)")
-            reportStatus("Standby: Engine OFF")
-            return
-        }
-
-        // WATCHDOG: Detect previous crash
-        // NOTE: Counter is already incremented in onCreate(). Do NOT double-increment here.
-        val crashCount = prefs.getInt("init_crash_count", 0)
-        val hardwareTier = Constants.resolveHardwareModelTier(this)
-        var selectedModel = prefs.getString(Constants.PREF_SELECTED_MODEL, hardwareTier) ?: hardwareTier
-        if (hardwareTier == "ECHO" && !selectedModel.equals("ECHO", ignoreCase = true)) {
-            Timber.w("🛡️ Hardware constraint: Enforcing ECHO spinal-cord tier on <=4GB device")
-            selectedModel = "ECHO"
-            prefs.edit()
-                .putString(Constants.PREF_SELECTED_MODEL, "ECHO")
-                .remove(Constants.PREF_LAST_KNOWN_MODEL_PATH)
-                .apply()
-        } else if (hardwareTier == "E2B" && selectedModel.equals("E4B", ignoreCase = true)) {
-            Timber.w("🛡️ Hardware constraint: Enforcing E2B model tier in initialize()")
-            selectedModel = "E2B"
-            prefs.edit()
-                .putString(Constants.PREF_SELECTED_MODEL, "E2B")
-                .remove(Constants.PREF_LAST_KNOWN_MODEL_PATH)
-                .apply()
-        }
-
-        if (selectedModel.equals("ECHO", ignoreCase = true)) {
-            Timber.i("⚡ Echo Mode active (Spinal Cord) — skipping generative cortex load.")
-            unloadEngine()
-            _isSystemReady.value = true
-            isSuspendedDueToRam.set(false)
-            prefs.edit().putBoolean("is_initializing", false).apply()
-            updateNotification("GHOST Online (Echo Mode)")
-            reportStatus("Echo Mode: Spinal Cord")
-            return
-        }
-
-        val protectedModelsDir = getExternalFilesDir("models") 
-            ?: getExternalFilesDir(null)?.let { File(it, "models") }
-            ?: File(filesDir, "models")
-        protectedModelsDir.mkdirs()
-
-        val appFilesDir = getExternalFilesDir(null)
-        val downloadDir = android.os.Environment.getExternalStoragePublicDirectory(
-            android.os.Environment.DIRECTORY_DOWNLOADS
-        )
-
-        // Storage readiness check: wait up to 2.5s if external storage is still mounting
-        var mountWait = 0
-        while (android.os.Environment.getExternalStorageState() != android.os.Environment.MEDIA_MOUNTED && mountWait < 5) {
-            mountWait++
-            delay(500)
-        }
-
-        val searchDirs = listOfNotNull(
-            protectedModelsDir,
-            appFilesDir,
-            File("/storage/emulated/0/Android/data/$packageName/files/models"),
-            File("/sdcard/Android/data/$packageName/files/models"),
-            File(filesDir, "models"),
-            filesDir
-        ).distinct()
-
-        if (prefs.getBoolean("is_initializing", false)) {
-            Timber.e("🚨 WATCHDOG: Previous native initialization crashed! (Count: $crashCount, Model: $selectedModel)")
-            
-            // Check if lightweight E2B actually exists locally before attempting fallback
-            val hasLocalE2B = searchDirs.any { dir ->
-                if (!dir.exists() || !dir.isDirectory) return@any false
-                val directE2b = File(dir, Constants.MODEL_NAME_E2B)
-                (directE2b.exists() && directE2b.length() > 200 * 1024 * 1024L) ||
-                dir.listFiles { f -> f.name.contains("e2b", ignoreCase = true) && f.length() > 200 * 1024 * 1024L }?.isNotEmpty() == true
-            }
-
-            if (selectedModel.equals("E4B", ignoreCase = true) && crashCount >= 2) {
-                if (hasLocalE2B) {
-                    Timber.w("🛡️ WATCHDOG: Falling back to local E2B (Compact) weights.")
-                    prefs.edit()
-                        .putString(Constants.PREF_SELECTED_MODEL, "E2B")
-                        .putBoolean("force_cpu", false)
-                        .putInt("init_crash_count", 0)
-                        .apply()
-                    updateNotification("Memory Safety: Switched to E2B (Compact)")
-                } else {
-                    Timber.w("🛡️ WATCHDOG: E4B crashed during init, but no local E2B file exists. Forcing CPU to avoid unwanted redownload.")
-                    prefs.edit().putBoolean("force_cpu", true).apply()
-                    updateNotification("Safe Mode: Forcing CPU")
-                }
-            } else if (crashCount >= 4) {
-                 prefs.edit().putBoolean("force_cpu", true).apply()
-                 updateNotification("Safe Mode: Forcing CPU")
-            }
-            prefs.edit().putBoolean("is_initializing", false).apply()
-        }
-
-        // PRE-INIT CLEANUP: Kill old engine to prevent memory leaks (95% RAM fix)
-        // We do NOT call performCriticalCleanup() here because it kills sensors and TTS
-        unloadEngine()
-
-        try {
-            updateNotification("Finding model...")
-
-            val activeModel = selectedModel
-            val targetVariant = activeModel.lowercase()
-
-            // 0. Check cached model path from SharedPreferences first (fast-path bypasses directory listing)
-            val cachedPath = prefs.getString(Constants.PREF_LAST_KNOWN_MODEL_PATH, null)
-            var candidateFile: File? = if (!cachedPath.isNullOrBlank()) {
-                val cached = File(cachedPath)
-                if (cached.exists() && cached.length() > 200 * 1024 * 1024L) {
-                    if (hardwareTier == "E2B" && cached.name.contains("e4b", ignoreCase = true)) {
-                        Timber.w("⚠️ Ignoring cached E4B path on E2B hardware tier: ${cached.absolutePath}")
-                        null
-                    } else {
-                        Timber.i("📦 Fast-path: Found cached model at ${cached.absolutePath} (${cached.length()} bytes)")
-                        cached
-                    }
-                } else null
-            } else null
-
-            // 1. Check direct file candidates in search dirs before relying on directory listing (case-insensitive)
-            if (candidateFile == null) {
-                val candidateNames = if (hardwareTier == "E2B" || targetVariant.contains("e2b")) {
-                    listOf(Constants.MODEL_NAME_E2B)
-                } else {
-                    listOf(Constants.MODEL_NAME_E4B, Constants.MODEL_NAME_E2B)
-                }
-                for (name in candidateNames) {
-                    for (dir in searchDirs) {
-                        if (!dir.exists() || !dir.isDirectory) continue
-                        val directFile = File(dir, name)
-                        if (directFile.exists() && directFile.length() > 200 * 1024 * 1024L) {
-                            candidateFile = directFile
-                            Timber.i("📦 Direct candidate match: ${directFile.absolutePath} (${directFile.length()} bytes)")
-                            break
-                        }
-                        val ciFile = dir.listFiles { f ->
-                            f.name.equals(name, ignoreCase = true) && f.length() > 200 * 1024 * 1024L
-                        }?.firstOrNull()
-                        if (ciFile != null) {
-                            candidateFile = ciFile
-                            Timber.i("📦 Case-insensitive candidate match: ${ciFile.absolutePath} (${ciFile.length()} bytes)")
-                            break
-                        }
-                    }
-                    if (candidateFile != null) break
-                }
-            }
-
-            // 2. Directory listing scan if direct checks missed
-            if (candidateFile == null) {
-                candidateFile = searchDirs.filter { it.exists() && it.isDirectory }.flatMap { dir ->
-                    dir.listFiles { file ->
-                        val name = file.name
-                        val isCandidate = (name.endsWith(".litertlm", ignoreCase = true) ||
-                         name.endsWith(".gguf", ignoreCase = true) ||
-                         name.endsWith(".nexa", ignoreCase = true)) &&
-                        file.length() > 200 * 1024 * 1024L // Must be > 200MB to avoid partial/corrupted downloads
-
-                        if (!isCandidate) false
-                        else if (hardwareTier == "E2B" && name.contains("e4b", ignoreCase = true)) false
-                        else true
-                    }?.toList() ?: emptyList()
-                }.filter { file ->
-                    file.name.contains(targetVariant, ignoreCase = true)
-                }.sortedByDescending { file ->
-                    val name = file.name.lowercase()
-                    var score = 0
-                    if (file.parentFile?.canonicalPath == protectedModelsDir.canonicalPath) score += 100 // Prefer protected models dir
-                    if (name.endsWith(".litertlm")) score += 50
-                    score
-                }.firstOrNull()
-            }
-
-            // FALLBACK SAFETY: If requested variant is missing on disk, adopt ANY valid local model before downloading
-            if (candidateFile == null) {
-                val fallbackModel = ModelDownloader.findAnyLocalModel(this, targetVariant = if (hardwareTier == "E2B") "E2B" else null)
-                if (fallbackModel != null) {
-                    val detectedVariant = if (fallbackModel.name.contains("e4b", ignoreCase = true)) "E4B" else "E2B"
-                    if (hardwareTier == "E2B" && detectedVariant == "E4B") {
-                        Timber.w("🛡️ Hardware constraint: Ignoring existing E4B file ${fallbackModel.name} on E2B hardware tier.")
-                    } else {
-                        Timber.w("Targeted model $activeModel not found on disk, but found existing ${fallbackModel.name}. Adopting $detectedVariant to prevent redundant download.")
-                        prefs.edit().putString(Constants.PREF_SELECTED_MODEL, detectedVariant).apply()
-                        candidateFile = fallbackModel
-                    }
-                }
-            }
-
-            // Storage Delay Guard: Retry up to 5 times with backoff in case storage volume was busy or mounting
-            var retryCount = 0
-            while (candidateFile == null && retryCount < 5) {
-                retryCount++
-                delay(retryCount * 500L)
-                val fallback = ModelDownloader.findAnyLocalModel(this, targetVariant = if (hardwareTier == "E2B") "E2B" else null)
-                if (fallback != null) {
-                    val detectedVariant = if (fallback.name.contains("e4b", ignoreCase = true)) "E4B" else "E2B"
-                    if (hardwareTier == "E2B" && detectedVariant == "E4B") {
-                        // ignore E4B on E2B hardware
-                    } else {
-                        candidateFile = fallback
-                        Timber.i("📦 Storage Delay Guard recovered model on attempt $retryCount: ${candidateFile.name}")
-                        break
-                    }
-                }
-            }
-
-            // IN-PLACE RETENTION: Never move or delete the user's model file!
-            val modelFile: File? = candidateFile
-
-            if (modelFile != null) {
-                prefs.edit().putString(Constants.PREF_LAST_KNOWN_MODEL_PATH, modelFile.absolutePath).apply()
-                uiCallback?.onDownloadProgress(null)
-                val variant = when {
-                    modelFile.name.contains("E4B", ignoreCase = true) -> "E4B (Frontier)"
-                    modelFile.name.contains("E2B", ignoreCase = true) -> "E2B (Compact)"
-                    else -> "unknown variant"
-                }
-                Timber.i("📦 Found model: ${modelFile.name} ($variant) in ${modelFile.parent}")
-            }
-
-            if (modelFile == null) {
-                val searchedPaths = searchDirs.mapNotNull { it.absolutePath }
-                Timber.w("Model not found! Searched: $searchedPaths")
-                if (!allowDownload) {
-                    Timber.w("🛡️ SAFETY LOCK: Automatic background model download prohibited. Halting initialization safely.")
-                    updateNotification("✧ GHOST: Model weights offline")
-                    reportStatus("Standby: Storage Offline")
-                    _isSystemReady.value = false
-                    isSuspendedDueToRam.set(false)
-                    prefs.edit().putBoolean("is_initializing", false).apply()
-                    return
-                }
-
-                Timber.e("Initiating authorized model download...")
-                val hfRepo = if (selectedModel.equals("E2B", ignoreCase = true)) Constants.MODEL_REPO_E2B else Constants.MODEL_REPO_E4B
-                val hfFileName = if (selectedModel.equals("E2B", ignoreCase = true)) Constants.MODEL_NAME_E2B else Constants.MODEL_NAME_E4B
-                updateNotification("Downloading $selectedModel model...")
-                
-                modelDownloader.startDownload(hfRepo, hfFileName)
-                
-                scope.launch {
-                    try {
-                        modelDownloader.downloadStatus.collect { state ->
-                            when (state) {
-                                is ModelDownloader.DownloadState.Downloading -> {
-                                    val mbDone = state.bytesDownloaded / 1024 / 1024
-                                    val mbTotal = state.totalBytes / 1024 / 1024
-                                    val text = "Downloading Weights: ${state.progressPercent}% (${mbDone}MB / ${mbTotal}MB)"
-                                    updateNotification(text)
-                                    uiCallback?.onDownloadProgress(text)
-                                }
-                                is ModelDownloader.DownloadState.Success -> {
-                                    updateNotification("Download complete! Initializing...")
-                                    uiCallback?.onDownloadProgress(null)
-                                    initialize(allowDownload = false)
-                                    throw kotlinx.coroutines.CancellationException("Done")
-                                }
-                                is ModelDownloader.DownloadState.Error -> {
-                                    updateNotification("Download failed: ${state.message}")
-                                    uiCallback?.onDownloadProgress("Download Error: ${state.message}")
-                                    throw kotlinx.coroutines.CancellationException("Error")
-                                }
-                                else -> {}
-                            }
-                        }
-                    } catch (e: kotlinx.coroutines.CancellationException) {
-                        // Expected to exit flow collection
-                    }
-                }
-                return
-            }
-
-            // Determine backend: User override > Watchdog > Auto waterfall
-            val forcedBackend = if (userBackend != null && userBackend != "AUTO") {
-                Timber.i("🎮 User backend override: $userBackend")
-                when (userBackend.uppercase()) {
-                    "GPU" -> updateNotification("✧ Running GPU systems diagnostic")
-                    "CPU" -> updateNotification("✧ Running CPU systems diagnostic")
-                    else -> updateNotification("✧ Running $userBackend systems diagnostic")
-                }
-                userBackend
-            } else if (prefs.getInt("init_crash_count", 0) >= 4) {
-                Timber.w("🚨 Forcing CPU backend due to repeated crashes (threshold 4)")
-                updateNotification("✧ Running CPU systems diagnostic")
-                "CPU"
-            } else if (prefs.getBoolean("force_cpu", false)) {
-                updateNotification("✧ Running CPU systems diagnostic")
-                "CPU"
-            } else {
-                updateNotification("✧ Running Full systems Diagnostic")
-                null
-            }
-
-            // Determine Tools (ADK Dynamic MCP Toolset: ~80 tokens instead of ~3,800 tokens)
-            val ghostMcpTool = GhostMcpTool(
-                context = applicationContext,
-                mcpServer = mcpServer,
-                skillManager = skillManager
-            )
-            val adkTools = listOf(ghostMcpTool)
-
-            // Engine Creation (Locked to prevent double allocation)
-            val newEngine = engineMutex.withLock {
-                // CRITICAL: Cleanup old engine BEFORE creating new one to free RAM
-                engineRef.getAndSet(null)?.cleanup()
-                
-                // Hardening: Defragment memory before heavy engine allocation
-                System.gc()
-                Runtime.getRuntime().gc()
-                
-                val engineInstance = GemmaEngine(applicationContext)
-                prefs.edit().putBoolean("is_initializing", true).apply()
-                val error = try {
-                    engineInstance.initialize(
-                        modelFile.absolutePath, 
-                        "", 
-                        toolSets = adkTools, 
-                        forcedBackend = forcedBackend
-                    )
-                } finally {
-                    prefs.edit().putBoolean("is_initializing", false).apply()
-                }
-                
-                // Hardening: Final defrag after initialization
-                System.gc()
-                
-                if (error != null) {
-                    engineInstance.cleanup()
-                    if (forcedBackend != "CPU") {
-                        Timber.w("⚠️ Primary engine init error ($error). Automatically falling back to CPU backend to ensure GHOST stays alive!")
-                        updateNotification("Memory Pressure: Recovering on CPU...")
-                        System.gc()
-                        Runtime.getRuntime().gc()
-
-                        val cpuEngine = GemmaEngine(applicationContext)
-                        val cpuError = try {
-                            cpuEngine.initialize(
-                                modelFile.absolutePath, 
-                                "", 
-                                toolSets = adkTools, 
-                                forcedBackend = "CPU"
-                            )
-                        } catch (t: Throwable) {
-                            t.message
-                        }
-                        if (cpuError == null) {
-                            Timber.i("✅ Cleanly recovered on CPU backend!")
-                            cpuEngine
-                        } else {
-                            cpuEngine.cleanup()
-                            _isSystemReady.value = false
-                            Timber.e("CPU fallback also failed: $cpuError")
-                            updateNotification("Load Error: ${cpuError.take(80)}")
-                            return@initialize
-                        }
-                    } else {
-                        _isSystemReady.value = false
-                        Timber.e("Model load failed on CPU: $error")
-                        updateNotification("Load Error: ${error.take(80)}")
-                        return@initialize
-                    }
-                } else {
-                    engineInstance
-                }
-            }
-
-            engineRef.set(newEngine)
-
-            if (forcedBackend == null) {
-                updateNotification("✧ All stations are now enabled")
-            }
-
-            // Init Cognitive Layer (now that engine is ready)
-            reportStatus("Init: GhostAgent...")
-            if (::ghostAgent.isInitialized) {
-                try {
-                    ghostAgent.shutdown()
-                } catch (e: Exception) {
-                    Timber.w(e, "Failed to shutdown old GhostAgent")
-                }
-            }
-            ghostAgent = GhostAgent(
-                context = applicationContext,
-                llmEngine = newEngine,
-                sensorManager = sensorFusionManager,
-                contextManager = contextManager,
-                skillManager = skillManager,
-                checkpointDir = getExternalFilesDir(null) ?: filesDir,
-                mcpTool = ghostMcpTool,
-                callbacks = this@GemmaService
-            )
-
-            ghostAgent.initialize()
-            Timber.i("GhostAgent ready")
-
-            // Success: Clear watchdog
-            prefs.edit()
-                .putBoolean("is_initializing", false)
-                .putBoolean("force_cpu", false)
-                .putInt("init_crash_count", 0)
-                .apply()
-
-            isSuspendedDueToRam.set(false)
-            _isSystemReady.value = true
-            reportStatus("Running on ${newEngine.activeBackend} Backend")
-            updateNotification("✧ Machine Status: Fully operational")
-
-        } catch (e: Exception) {
-            _isSystemReady.value = false
-            Timber.e(e)
-            updateNotification("Crash: ${e.message}")
-        }
-    }
+    private suspend fun initialize(allowDownload: Boolean = true) =
+        engineLifecycleController.initialize(allowDownload)
 
 
 
@@ -1905,36 +1208,13 @@ class GemmaService : Service(), AgentPlatformCallbacks {
      * Ensures Gemma engine weights and GhostAgent are loaded and ready.
      * Re-initializes seamlessly from checkpoint if engine was suspended due to RAM pressure.
      */
-    suspend fun ensureEngineReady(): Boolean {
-        if (isGemmaLoaded() && ::ghostAgent.isInitialized && ghostAgent.isReady) {
-            isSuspendedDueToRam.set(false)
-            return true
-        }
-        Timber.i("Engine not loaded or agent not ready. Waking up engine weights...")
-        updateNotification("Waking up Gemma...")
-        initialize()
-        val ready = isGemmaLoaded() && ::ghostAgent.isInitialized && ghostAgent.isReady
-        if (ready) {
-            isSuspendedDueToRam.set(false)
-        }
-        return ready
-    }
+    suspend fun ensureEngineReady(): Boolean = engineLifecycleController.ensureEngineReady()
 
     /**
      * Wakes up engine weights if they were suspended due to RAM pressure
      * or if user returned to the app. Non-blocking call for UI/activity resumes.
      */
-    fun resumeEngineIfNeeded() {
-        val userBackend = getSharedPreferences(Constants.PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(Constants.PREF_USER_BACKEND, "AUTO")
-        if (userBackend == "OFF") return
-        if (isSuspendedDueToRam.get() || !isGemmaLoaded()) {
-            Timber.i("Resuming engine from suspension / inactive state...")
-            serviceScope.launch {
-                ensureEngineReady()
-            }
-        }
-    }
+    fun resumeEngineIfNeeded() = engineLifecycleController.resumeEngineIfNeeded()
 
     /**
      * Called when a task from this app is removed from recents.
@@ -2148,21 +1428,7 @@ class GemmaService : Service(), AgentPlatformCallbacks {
         }
     }
 
-    override suspend fun unloadEngine() {
-        engineMutex.withLock {
-            if (::ghostAgent.isInitialized) {
-                try {
-                    ghostAgent.shutdown()
-                } catch (e: Exception) {
-                    Timber.w(e, "Failed to shutdown GhostAgent on engine unload")
-                }
-            }
-            val oldEngine = engineRef.getAndSet(null)
-            oldEngine?.cleanup()
-            com.ghost.api.logic.LocalDocumentRag.clearCache()
-            System.gc()
-        }
-    }
+    override suspend fun unloadEngine() = engineLifecycleController.unloadEngine()
 
     override suspend fun reloadEngine() {
         initialize()
