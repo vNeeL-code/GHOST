@@ -119,4 +119,109 @@ class AuditHardeningTest {
         assertEquals("user", toKeep.first().role)
         assertEquals(msgs.size, toCompact.size + toKeep.size)
     }
+
+    @Test
+    fun `AgentOutputSanitizer strips leaked telemetry blocks and detects echo loops`() {
+        val leaked = "[Context: Live Sensory]\nBattery: 80%\n[/Context]\n✧ Carolina: Ready to roll 🚀"
+        assertEquals("Ready to roll 🚀", AgentOutputSanitizer.sanitizeAgentOutput(leaked, "Carolina"))
+        assertEquals("🚀", AgentOutputSanitizer.extractFirstEmoji("Ready to roll 🚀"))
+        assertTrue(AgentOutputSanitizer.isInsideLeadingMetaBlock("[Context: Live Sensory\nBattery: 80%"))
+        assertFalse(AgentOutputSanitizer.isInsideLeadingMetaBlock("[Context: Live]\n[/Context]\nHello"))
+        assertTrue(
+            AgentOutputSanitizer.detectEchoOrMeltdown(
+                "operator has sent a voice message please listen",
+                "hey"
+            )
+        )
+    }
+
+    @Test
+    fun `FallbackToolExecutor golden inputs parse real hallucinated tool calls and reject prose`() {
+        // Real Gemma raw-text tool emissions with braces, parens, and escaped JSON
+        val searchCall = FallbackToolExecutor.extractBalancedToolCall(
+            """Sure, checking now. call:search{query: "Side Effects May Include lyrics"}"""
+        )
+        assertNotNull(searchCall)
+        assertEquals("search", searchCall!!.first)
+        assertEquals("""query: "Side Effects May Include lyrics"""", searchCall.second)
+
+        val nestedAction = FallbackToolExecutor.extractBalancedToolCall(
+            """call:execute_action{tool: "send_email", params: "{\"to\":\"a@b.com\",\"subject\":\"Hi {there}\"}"}"""
+        )
+        assertNotNull(nestedAction)
+        assertEquals("execute_action", nestedAction!!.first)
+        assertEquals(
+            """tool: "send_email", params: "{\"to\":\"a@b.com\",\"subject\":\"Hi {there}\"}"""",
+            nestedAction.second
+        )
+
+        val parenTimer = FallbackToolExecutor.extractBalancedToolCall(
+            """timer(seconds: 300, label: "pasta")"""
+        )
+        assertNotNull(parenTimer)
+        assertEquals("timer", parenTimer!!.first)
+        assertEquals("""seconds: 300, label: "pasta"""", parenTimer.second)
+
+        // Truncated/unbalanced emission must return null instead of throwing
+        assertNull(FallbackToolExecutor.extractBalancedToolCall("""call:run_js{skillName: "qr-code""""))
+        // Plain prose mentioning tool names without call delimiters must not trigger
+        assertNull(FallbackToolExecutor.extractBalancedToolCall("I can search your files or set an alarm later."))
+
+        // Timer duration label extraction
+        assertEquals("5 minutes", FallbackToolExecutor.extractTimerDurationLabel("seconds: 300"))
+        assertEquals("1 minute 30 seconds", FallbackToolExecutor.extractTimerDurationLabel("duration=90"))
+        assertEquals("countdown", FallbackToolExecutor.extractTimerDurationLabel("nonsense"))
+    }
+
+    @Test
+    fun `AgentCheckpointStore save and restore self-heals rollingMemory and sanitizes assistant turns`() {
+        val tempFile = java.io.File.createTempFile("ghost_checkpoint_test_", ".json")
+        try {
+            val store = AgentCheckpointStore(tempFile)
+            val history = listOf(
+                AgentMessage("user", "  check the steak  "),
+                AgentMessage("assistant", "[Context: Live]\nBattery: 80%\n[/Context]\n✧ Carolina: Steak is ready 🥩"),
+                AgentMessage("assistant", "<think>internal only</think>")
+            )
+            val corruptedRolling = listOf(
+                "• Operator: brought home a sirloin steak and gave some to...",
+                "• Operator: brought home a sirloin steak and gave some to cats",
+                "• Operator: asked about weather in London",
+                "• Operator: set timer for pasta"
+            ).joinToString("\n")
+
+            store.save(history, turnCount = 12, rollingMemory = corruptedRolling)
+            val restored = store.restore { raw -> AgentOutputSanitizer.sanitizeAgentOutput(raw, "Carolina") }
+
+            assertNotNull(restored)
+            assertEquals(12, restored!!.turnCount)
+            // Blank think-only assistant turn is dropped; leaked context stripped from valid turn
+            assertEquals(2, restored.conversationHistory.size)
+            assertEquals("check the steak", restored.conversationHistory[0].content)
+            assertEquals("Steak is ready 🥩", restored.conversationHistory[1].content)
+
+            // Self-heal removes trailing mid-word "..." and deduplicates overlapping lines
+            val memLines = restored.rollingMemory.lines()
+            assertEquals(3, memLines.size)
+            assertFalse(memLines.any { it.endsWith("...") })
+            assertTrue(memLines.any { it.contains("weather in London") })
+            assertTrue(memLines.any { it.contains("timer for pasta") })
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun `AgentCheckpointStore restore handles missing and corrupt files gracefully`() {
+        val missing = java.io.File(System.getProperty("java.io.tmpdir"), "nonexistent_ghost_cp_${System.nanoTime()}.json")
+        assertNull(AgentCheckpointStore(missing).restore { it })
+
+        val corrupt = java.io.File.createTempFile("ghost_checkpoint_corrupt_", ".json")
+        try {
+            corrupt.writeText("{not valid json")
+            assertNull(AgentCheckpointStore(corrupt).restore { it })
+        } finally {
+            corrupt.delete()
+        }
+    }
 }

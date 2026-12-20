@@ -57,7 +57,8 @@ class GhostAgent(
     )
 
     private val gson = Gson()
-    private val checkpointFile = File(checkpointDir, "ghost_agent_checkpoint.json")
+    private val checkpointStore = AgentCheckpointStore(File(checkpointDir, "ghost_agent_checkpoint.json"), gson)
+    private val fallbackToolExecutor = FallbackToolExecutor(context, mcpTool)
     private val memoryManager by lazy { MemoryManager(context) }
     private val agentScope = CoroutineScope(Dispatchers.Default + SupervisorJob())
     private val inferenceMutex = Mutex()
@@ -83,13 +84,7 @@ class GhostAgent(
     // Sentence or major clause boundary for low-latency streaming TTS dispatch
     private val sentenceBoundaryRegex = Regex("""(?<!\b(?:Mr|Mrs|Ms|Dr|e\.g|i\.e|vs|etc|approx|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Oct|Nov|Dec)\.)(?<!\d)([.!?]+['"”’)]*|[,:;\n—–-]+)(?:\s+|\n+)""")
 
-    private fun isToolInvocation(buffer: CharSequence): Boolean {
-        val s = buffer.trimStart()
-        return s.startsWith("call:") ||
-               s.startsWith("<|tool") ||
-               s.startsWith("execute_action") ||
-               s.startsWith("runMcpTool")
-    }
+    private fun isToolInvocation(buffer: CharSequence): Boolean = AgentOutputSanitizer.isToolInvocation(buffer)
 
     // Media queues
     data class QueuedImage(val bitmap: Bitmap, val uri: String?)
@@ -110,11 +105,8 @@ class GhostAgent(
     @Volatile private var recentToolCarryoverExcerpt: String? = null
     @Volatile private var recentToolCarryoverTurnsLeft: Int = 0
 
-    private fun extractTimerDurationLabel(params: String): String {
-        val secFromKey = Regex("""(?i)\b(?:seconds?|secs?|duration)\s*[:=]\s*["']?(\d+)["']?""").find(params)?.groupValues?.get(1)?.toIntOrNull()
-        val sec = secFromKey ?: com.ghost.api.hardware.SystemToolSet.parseDurationSeconds(params)
-        return if (sec != null && sec > 0) com.ghost.api.hardware.SystemToolSet.formatDuration(sec) else "countdown"
-    }
+    private fun extractTimerDurationLabel(params: String): String =
+        FallbackToolExecutor.extractTimerDurationLabel(params)
 
     init {
         // Wire tool lifecycle hooks
@@ -1292,284 +1284,29 @@ class GhostAgent(
     }
 
     private suspend fun tryExecuteFallbackTool(rawResponse: String): String? {
-        val parsedCall = extractBalancedToolCall(rawResponse) ?: return null
-        val actionName = parsedCall.first
-        val rawBody = parsedCall.second.trim()
-        val argsBody = if (rawBody.isEmpty()) "{}" else if (rawBody.startsWith("{") && rawBody.endsWith("}")) rawBody else "{$rawBody}"
-        Timber.i("GhostAgent: Executing fallback tool: $actionName with rawBody: '$rawBody'")
-
-        val result = when (actionName) {
-            "run_js", "runjs" -> {
-                mcpTool.execute_action("run_js", argsBody)
-            }
-            "load_skill", "loadskill" -> {
-                val skillName = rawBody.removePrefix("{").removeSuffix("}")
-                    .replace(Regex("""^"(?:skill|name)"\s*[:=]\s*"""), "")
-                    .replace(Regex("""^(?:skill|name)\s*[:=]\s*"""), "")
-                    .trim().removeSurrounding("\"").removeSurrounding("'")
-                mcpTool.load_skill(skillName)
-            }
-            "turnOnFlashlight" -> mcpTool.turnOnFlashlight()
-            "turnOffFlashlight" -> mcpTool.turnOffFlashlight()
-            "toggle_torch", "toggleTorch" -> {
-                val enabled = rawBody.contains("true", ignoreCase = true) || rawBody.contains("on", ignoreCase = true)
-                mcpTool.toggle_torch(enabled)
-            }
-            "open_app", "openApp", "launch_app", "app" -> {
-                val appName = rawBody.removePrefix("{").removeSuffix("}")
-                    .replace(Regex("""^"name"\s*[:=]\s*"""), "")
-                    .replace(Regex("""^name\s*[:=]\s*"""), "")
-                    .trim().removeSurrounding("\"")
-                mcpTool.open_app(appName)
-            }
-            "media" -> {
-                val action = rawBody.removePrefix("{").removeSuffix("}")
-                    .replace(Regex("""^"action"\s*[:=]\s*"""), "")
-                    .replace(Regex("""^action\s*[:=]\s*"""), "")
-                    .trim().removeSurrounding("\"")
-                mcpTool.media(action)
-            }
-            "search", "execute_background_search" -> {
-                val query = rawBody.removePrefix("{").removeSuffix("}")
-                    .replace(Regex("""^"query"\s*[:=]\s*"""), "")
-                    .replace(Regex("""^query\s*[:=]\s*"""), "")
-                    .trim().removeSurrounding("\"").removeSurrounding("'")
-                mcpTool.execute_action("search", JSONObject().put("query", query).toString())
-            }
-            "search_files" -> {
-                val query = rawBody.removePrefix("{").removeSuffix("}")
-                    .replace(Regex("""^"query"\s*[:=]\s*"""), "")
-                    .replace(Regex("""^query\s*[:=]\s*"""), "")
-                    .trim().removeSurrounding("\"").removeSurrounding("'")
-                mcpTool.search_files(query)
-            }
-            "list_files" -> {
-                val folder = rawBody.removePrefix("{").removeSuffix("}")
-                    .replace(Regex("""^"folder"\s*[:=]\s*"""), "")
-                    .replace(Regex("""^folder\s*[:=]\s*"""), "")
-                    .trim().removeSurrounding("\"").removeSurrounding("'")
-                    .ifBlank { "downloads" }
-                mcpTool.list_files(folder)
-            }
-            "consult_peer", "consultpeer" -> {
-                mcpTool.execute_action("consult_peer", argsBody)
-            }
-            "set_alarm", "setAlarm" -> {
-                val hourMatch = Regex("""(?i)\bhour\s*[:=]\s*["']?(\d+)["']?""").find(rawBody)
-                val minMatch = Regex("""(?i)\bmin(?:ute)?s?\s*[:=]\s*["']?(\d+)["']?""").find(rawBody)
-                if (hourMatch != null) {
-                    val h = hourMatch.groupValues[1].toInt()
-                    val m = minMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                    mcpTool.set_alarm(h, m)
-                } else {
-                    val parsed = com.ghost.api.logic.TimePreprocessor.parseTime(rawBody)
-                    if (parsed != null) {
-                        mcpTool.set_alarm(parsed.hour24, parsed.minute)
-                    } else {
-                        mcpTool.execute_command("alarm", argsBody)
-                    }
-                }
-            }
-            "alarm" -> {
-                val hourMatch = Regex("""(?i)\bhour\s*[:=]\s*["']?(\d+)["']?""").find(rawBody)
-                val minMatch = Regex("""(?i)\bmin(?:ute)?s?\s*[:=]\s*["']?(\d+)["']?""").find(rawBody)
-                val labelMatch = Regex("""(?i)\blabel\s*[:=]\s*["']([^"']+)["']""").find(rawBody)
-
-                if (hourMatch != null) {
-                    val h = hourMatch.groupValues[1].toInt()
-                    val m = minMatch?.groupValues?.get(1)?.toIntOrNull() ?: 0
-                    val l = labelMatch?.groupValues?.get(1)?.trim() ?: ""
-                    mcpTool.alarm(h, m, l)
-                } else {
-                    val positionalMatch = Regex("""^\s*(\d{1,2})\s*(?:,\s*(\d{1,2}))?\s*(?:,\s*["']?([^"']*)["']?)?\s*$""").find(rawBody)
-                    if (positionalMatch != null) {
-                        val h = positionalMatch.groupValues[1].toInt()
-                        val m = positionalMatch.groupValues[2].toIntOrNull() ?: 0
-                        val l = positionalMatch.groupValues[3].trim()
-                        mcpTool.alarm(h, m, l)
-                    } else {
-                        val parsed = com.ghost.api.logic.TimePreprocessor.parseTime(rawBody)
-                        if (parsed != null) {
-                            mcpTool.alarm(parsed.hour24, parsed.minute, parsed.label)
-                        } else {
-                            mcpTool.execute_action("alarm", argsBody)
-                        }
-                    }
-                }
-            }
-            "timer" -> {
-                val secMatch = Regex("""(?i)\b(?:second|sec|duration)s?\s*[:=]\s*["']?(\d+)["']?""").find(rawBody)
-                val labelMatch = Regex("""(?i)\blabel\s*[:=]\s*["']([^"']+)["']""").find(rawBody)
-                if (secMatch != null) {
-                    val s = secMatch.groupValues[1].toInt()
-                    val l = labelMatch?.groupValues?.get(1)?.trim() ?: ""
-                    mcpTool.timer(s, l)
-                } else {
-                    val naturalSec = com.ghost.api.hardware.SystemToolSet.parseDurationSeconds(rawBody)
-                    if (naturalSec != null && naturalSec > 0) {
-                        val l = labelMatch?.groupValues?.get(1)?.trim() ?: ""
-                        mcpTool.timer(naturalSec, l)
-                    } else {
-                        val positionalMatch = Regex("""^\s*(\d+)\s*(?:,\s*["']?([^"']*)["']?)?\s*$""").find(rawBody)
-                        if (positionalMatch != null) {
-                            val s = positionalMatch.groupValues[1].toInt()
-                            val l = positionalMatch.groupValues[2].trim()
-                            mcpTool.timer(s, l)
-                        } else {
-                            mcpTool.execute_action("timer", argsBody)
-                        }
-                    }
-                }
-            }
-            "execute_command", "executeCommand" -> {
-                val cmd = rawBody.substringBefore(",").substringBefore(" ").removePrefix("\"").removeSuffix("\"").trim()
-                val args = rawBody.substringAfter(",", "").ifBlank { rawBody.substringAfter(" ", "") }.trim()
-                mcpTool.execute_command(cmd, args)
-            }
-            "execute_action", "runMcpTool" -> {
-                try {
-                    val json = JSONObject(argsBody)
-                    val targetTool = json.optString("toolName", "")
-                    val targetParams = json.optString("parameters", json.optString("input", "{}"))
-                    mcpTool.execute_action(targetTool, targetParams)
-                } catch (e: Exception) {
-                    mapOf("error" to (e.message ?: "parse error"))
-                }
-            }
-            else -> mcpTool.execute_action(actionName, argsBody)
+        val execution = fallbackToolExecutor.tryExecuteFallbackTool(rawResponse) ?: return null
+        if (execution.executedToolName != null) {
+            lastExecutedToolName = execution.executedToolName
         }
-
-        val output = result["output"] ?: result["instructions"] ?: result["result"] ?: "Success"
-        val userTitle = Constants.getUserTitle(context)
-        return when (actionName) {
-            "load_skill", "loadskill" -> {
-                lastExecutedToolName = "load_skill"
-                lastExecutedToolResult = output
-                ""
-            }
-            "run_js", "runjs" -> {
-                lastExecutedToolName = "run_js"
-                lastExecutedToolResult = output
-                output
-            }
-            "consult_peer", "consultpeer" -> {
-                lastExecutedToolName = "consult_peer"
-                lastExecutedToolResult = output
-                ""
-            }
-            "search", "execute_background_search" -> {
-                lastExecutedToolName = "search"
-                lastExecutedToolResult = output
-                ""
-            }
-            "search_files", "list_files" -> {
-                lastExecutedToolName = actionName
-                lastExecutedToolResult = output
-                ""
-            }
-            "open_app", "openApp", "launch_app", "app" -> {
-                val appName = rawBody.removePrefix("{").removeSuffix("}")
-                    .replace(Regex("""^"name"\s*[:=]\s*"""), "")
-                    .replace(Regex("""^name\s*[:=]\s*"""), "")
-                    .trim().removeSurrounding("\"")
-                com.ghost.api.logic.ActionFlavorTexts.appLaunchTts(if (appName.isNotBlank()) appName else "App", userTitle)
-            }
-            "toggle_torch", "toggleTorch", "turnOnFlashlight", "turnOffFlashlight", "flashlight" -> {
-                val enabled = rawBody.contains("true", ignoreCase = true) || rawBody.contains("on", ignoreCase = true) || actionName == "turnOnFlashlight"
-                com.ghost.api.logic.ActionFlavorTexts.torchTts(enabled)
-            }
-            "volume" -> {
-                val isMute = rawBody.contains("mute", ignoreCase = true)
-                val level = Regex("""(?:level|volume)=(\d+)""").find(rawBody)?.groupValues?.get(1)
-                com.ghost.api.logic.ActionFlavorTexts.volumeTts(level, isMute)
-            }
-            "status" -> com.ghost.api.logic.ActionFlavorTexts.statusTts(userTitle)
-            "music", "media" -> {
-                val action = Regex("""(?:action=)?(play|pause|next|skip|prev|stop)""").find(rawBody.lowercase())?.groupValues?.get(1) ?: "play"
-                com.ghost.api.logic.ActionFlavorTexts.musicTts(action)
-            }
-            "set_alarm", "alarm" -> {
-                com.ghost.api.logic.ActionFlavorTexts.alarmTts("target time")
-            }
-            "timer" -> {
-                com.ghost.api.logic.ActionFlavorTexts.timerTts(extractTimerDurationLabel(rawBody))
-            }
-            "execute_command", "executeCommand" -> {
-                val cmdLower = rawBody.lowercase()
-                when {
-                    cmdLower.contains("volume") -> {
-                        val isMute = cmdLower.contains("mute")
-                        val level = Regex("""(?:level|volume)=(\d+)""").find(cmdLower)?.groupValues?.get(1)
-                        com.ghost.api.logic.ActionFlavorTexts.volumeTts(level, isMute)
-                    }
-                    cmdLower.contains("status") -> com.ghost.api.logic.ActionFlavorTexts.statusTts(userTitle)
-                    cmdLower.contains("music") || cmdLower.contains("media") -> {
-                        val action = Regex("""(?:action=)?(play|pause|next|skip|prev|stop)""").find(cmdLower)?.groupValues?.get(1) ?: "play"
-                        com.ghost.api.logic.ActionFlavorTexts.musicTts(action)
-                    }
-                    cmdLower.contains("timer") -> {
-                        com.ghost.api.logic.ActionFlavorTexts.timerTts(extractTimerDurationLabel(rawBody))
-                    }
-                    else -> "I completed that for you: $output"
-                }
-            }
-            else -> "I completed that for you: $output"
+        if (execution.executedToolOutput != null) {
+            lastExecutedToolResult = execution.executedToolOutput
         }
+        return execution.responseText
     }
 
     fun checkpoint() {
-        try {
-            val historySnapshot = synchronized(_conversationHistory) { _conversationHistory.takeLast(30) }
-            val state = AgentState(
-                conversationHistory = historySnapshot,
-                turnCount = turnCount.get(),
-                rollingMemory = rollingMemory
-            )
-            checkpointFile.parentFile?.mkdirs()
-            checkpointFile.writeText(gson.toJson(state))
-            Timber.d("GhostAgent: Checkpoint saved (${historySnapshot.size} messages)")
-        } catch (e: Exception) {
-            Timber.w(e, "GhostAgent: Checkpoint failed")
-        }
+        val historySnapshot = synchronized(_conversationHistory) { _conversationHistory.takeLast(30) }
+        checkpointStore.save(historySnapshot, turnCount.get(), rollingMemory)
     }
 
     private fun restoreCheckpoint() {
-        try {
-            if (!checkpointFile.exists()) return
-            val json = checkpointFile.readText()
-            val state = gson.fromJson(json, AgentState::class.java)
-            if (state != null) {
-                val sanitizedHistory = state.conversationHistory.mapNotNull { msg ->
-                    val clean = if (msg.role == "assistant") sanitizeAgentOutput(msg.content) else msg.content.trim()
-                    if (clean.isBlank()) null else msg.copy(content = clean)
-                }
-                synchronized(_conversationHistory) {
-                    _conversationHistory.clear()
-                    _conversationHistory.addAll(sanitizedHistory)
-                }
-                turnCount.set(state.turnCount)
-                // Self-heal rollingMemory from any older mid-word "..." truncations or repeated state-attractor bullets
-                val seenMem = mutableListOf<String>()
-                val cleanedMemLines = sanitizeAgentOutput(state.rollingMemory)
-                    .lines()
-                    .mapNotNull { line ->
-                        val trimmed = line.trim().replace(Regex("""\w*\.\.\.$"""), "").trim()
-                        if (trimmed.isBlank()) return@mapNotNull null
-                        val norm = trimmed.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9\s]"""), "")
-                        val isDup = seenMem.any { prev ->
-                            prev == norm || SessionMemoryCompactor.wordOverlapRatio(prev, norm) > 0.55
-                        }
-                        if (isDup) null else {
-                            seenMem.add(norm)
-                            trimmed
-                        }
-                    }
-                rollingMemory = cleanedMemLines.takeLast(8).joinToString("\n")
-                Timber.i("GhostAgent: Restored checkpoint with ${_conversationHistory.size} messages (Turn: ${state.turnCount})")
-            }
-        } catch (e: Exception) {
-            Timber.w(e, "GhostAgent: Restore checkpoint failed")
+        val state = checkpointStore.restore(::sanitizeAgentOutput) ?: return
+        synchronized(_conversationHistory) {
+            _conversationHistory.clear()
+            _conversationHistory.addAll(state.conversationHistory)
         }
+        turnCount.set(state.turnCount)
+        rollingMemory = state.rollingMemory
     }
 
     private fun getBatteryLevel(): Int = try {
@@ -1666,38 +1403,8 @@ class GhostAgent(
      * telemetry/context/intent header. Exits cleanly on `[/`, `]`, or a blank line so
      * streaming TTS is never trapped silent for the rest of the turn.
      */
-    private fun isInsideLeadingMetaBlock(buf: CharSequence): Boolean {
-        val trimmed = buf.toString().trimStart()
-        if (trimmed.isEmpty()) return false
-
-        // Multi-line [Context / [Live Sensory / [Telemetry / [Perception blocks
-        if (trimmed.startsWith("[Context", ignoreCase = true) ||
-            trimmed.startsWith("[Live Sensory", ignoreCase = true) ||
-            trimmed.startsWith("[Telemetry", ignoreCase = true) ||
-            trimmed.startsWith("[Perception", ignoreCase = true)) {
-            if (trimmed.contains("[/", ignoreCase = true)) return false
-            if (trimmed.contains("\n\n")) return false
-            return true
-        }
-
-        // Single-line [Sensory: ...] / [Intent Hints: ...] / [Operator action ...] headers
-        if (trimmed.startsWith("[Sensory", ignoreCase = true) ||
-            trimmed.startsWith("[Intent", ignoreCase = true) ||
-            trimmed.startsWith("[Operator action", ignoreCase = true)) {
-            if (trimmed.contains(']') || trimmed.contains('\n')) return false
-            return true
-        }
-
-        // Bare leading telemetry lines (e.g. "Battery: 35%\nThermals: ...") without bracket tags
-        val bareLineRegex = Regex("""^(?:Battery:|Thermals:|💡\s*\d|🌐\s*(?:WiFi|Mobile|Offline)|📐\s*(?:flat|upright|tilted|face|portrait|landscape)|⏱️\s*\d|📬\s*Active Notifications:)""")
-        val lines = trimmed.lines()
-        if (bareLineRegex.containsMatchIn(lines.first().trim())) {
-            val lastLine = lines.last().trim()
-            return lastLine.isEmpty() || bareLineRegex.containsMatchIn(lastLine)
-        }
-
-        return false
-    }
+    private fun isInsideLeadingMetaBlock(buf: CharSequence): Boolean =
+        AgentOutputSanitizer.isInsideLeadingMetaBlock(buf)
 
     /**
      * Feeds a streamed token into the sentence-buffered TTS queue for ~1.5s TTFT speech onset.
@@ -1760,170 +1467,23 @@ class GhostAgent(
      * or verbatim user-message mirroring so GhostAgent can reset the poisoned conversation
      * and retry cleanly before polluting conversation history.
      */
-    private fun detectEchoOrMeltdown(response: String, userMessage: String): Boolean {
-        val clean = response.trim()
-        if (clean.isBlank()) return false
+    private fun detectEchoOrMeltdown(response: String, userMessage: String): Boolean =
+        AgentOutputSanitizer.detectEchoOrMeltdown(response, userMessage)
 
-        // 1. Leaked internal voice/envelope directives
-        if (clean.contains("operator has sent a voice message", ignoreCase = true) ||
-            clean.contains("[Operator action", ignoreCase = true) ||
-            clean.contains("I need a tool result to synthesize", ignoreCase = true)) {
-            return true
-        }
+    fun sanitizeAgentOutput(raw: String): String =
+        AgentOutputSanitizer.sanitizeAgentOutput(raw, getAssistantCallSign())
 
-        // 2. Repeated identical lines (3+ occurrences of the same non-trivial line)
-        val nonEmptyLines = clean.lines().map { it.trim() }.filter { it.length >= 8 }
-        if (nonEmptyLines.size >= 4) {
-            val maxRepeat = nonEmptyLines.groupingBy { it.lowercase(Locale.ROOT) }.eachCount().values.maxOrNull() ?: 0
-            if (maxRepeat >= 3) return true
-        }
+    internal fun extractFirstEmoji(text: String): String? =
+        AgentOutputSanitizer.extractFirstEmoji(text)
 
-        // 3. Verbatim mirror of a non-trivial user message (>75% word overlap, similar length)
-        val cleanUser = userMessage.trim()
-        if (cleanUser.length >= 30 && clean.length in (cleanUser.length / 2)..((cleanUser.length * 1.45).toInt())) {
-            val normResp = clean.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9\s]"""), " ")
-            val normUser = cleanUser.lowercase(Locale.ROOT).replace(Regex("""[^a-z0-9\s]"""), " ")
-            if (SessionMemoryCompactor.wordOverlapRatio(normResp, normUser) >= 0.75) {
-                return true
-            }
-        }
+    internal fun containsEmoji(text: String): Boolean =
+        AgentOutputSanitizer.containsEmoji(text)
 
-        return false
-    }
+    private fun wrapResponse(raw: String): String =
+        AgentOutputSanitizer.wrapResponse(raw, getAssistantCallSign())
 
-    fun sanitizeAgentOutput(raw: String): String {
-        var text = raw
-        // 1. Strip thought channels (completed or trailing)
-        text = text
-            .replace(Regex("""<\|channel>thought.*?<channel\|>""", RegexOption.DOT_MATCHES_ALL), "")
-            .replace(Regex("""<think>.*?</think>""", RegexOption.DOT_MATCHES_ALL), "")
-            .replace(Regex("""<\|channel>thought.*""", RegexOption.DOT_MATCHES_ALL), "")
-
-        // 2. Strip any sensory telemetry preamble ending in closing tags [/Context], [/Sensory Grounding], [/Telemetry], [/Perception], [/Intent Hints]
-        text = text.replace(Regex("""^[\s\S]*?\[/(?:Context|Live Sensory Grounding|Sensory Grounding|Telemetry|Perception|Intent Hints)\]\s*""", RegexOption.IGNORE_CASE), "")
-
-        // 3. Strip any full [Context: ...] ... [/Context] blocks anywhere in text
-        text = text.replace(Regex("""\[(?:Context|Live Sensory Grounding|Sensory Grounding|Telemetry|Perception|Intent Hints):?[\s\S]*?\[/(?:Context|Live Sensory Grounding|Sensory Grounding|Telemetry|Perception|Intent Hints)\]\s*""", RegexOption.IGNORE_CASE), "")
-
-        // 4. Strip any standalone opening or closing context/telemetry/perception/sensory/response tags
-        text = text.replace(Regex("""\[/?(?:Context|Live Sensory Grounding|Sensory Grounding|Sensory|Telemetry|Perception|Intent Hints|Internal hardware perception|Internal perception|Operator action|Response)(?:[:\s—-][^\]]*)?\]\s*""", RegexOption.IGNORE_CASE), "")
-        // 4a. Strip unclosed leading bracketed meta-lines (e.g. "[Intent Hints: Operator is concerned...\n\n")
-        text = text.replace(Regex("""^(?:\[(?:Intent Hints|Context|Sensory|Telemetry|Operator action)[^\n]*\n+)+""", RegexOption.IGNORE_CASE), "")
-
-        // 4b. Strip raw LiteRT tool-response echoes (e.g. "response:peer{...}") if leaked into reply text
-        text = text.replace(Regex("""^response:[a-zA-Z0-9_]+\{[^}]*\}\s*""", RegexOption.IGNORE_CASE), "")
-
-        // 4c. Strip bare leading sensor-telemetry lines if Gemma echoed [Context] body without wrapper tags
-        val bareTelemetryLine = Regex("""^(?:Battery:|Thermals:|💡\s*\d|🌐\s*(?:WiFi|Mobile|Offline)|📐\s*(?:flat|upright|tilted|face|portrait|landscape)|⏱️\s*\d|📬\s*Active Notifications:)""")
-        val lines = text.lines()
-        val firstNonTelemetryIdx = lines.indexOfFirst { line ->
-            val trimmed = line.trim()
-            trimmed.isNotEmpty() && !bareTelemetryLine.containsMatchIn(trimmed)
-        }
-        if (firstNonTelemetryIdx > 0) {
-            text = lines.drop(firstNonTelemetryIdx).joinToString("\n")
-        }
-
-        // 5. Clean callsign prefix and echoed prompt header if model emitted it
-        // Only strip explicit callsign/timestamp headers; never strip expressive Unicode emojis or body text.
-        val assistantCallSign = getAssistantCallSign()
-        val escapedCallSign = Regex.escape(assistantCallSign)
-        text = text
-            .replace(Regex("""^(?:\[\d{1,2}:\d{2}(?:\s*[ap]m)?\]|[\w\s:·-]{0,16}\]:?)\s*""", RegexOption.IGNORE_CASE), "")
-            .replace(Regex("""^Δ\s*[^\n]{0,24}?\s*∇:?\s*"""), "")
-            .replace(Regex("""^✧\s*$escapedCallSign:?\s*"""), "")
-            .replace(Regex("""^$escapedCallSign:\s*"""), "")
-
-        // 6. Clean stuttering time tokens (e.g. "8:0000 PM" -> "8:00 PM", "2:000" -> "2:00")
-        text = com.ghost.api.logic.TimePreprocessor.sanitizeTimeTokens(text)
-
-        // 7. Clean degenerate contraction stutters (e.g. "It's's", "I'm's", "I's", "don'm", repeated pronoun sequences)
-        text = text
-            .replace(Regex("""\bIt's(?:'s)+\b""", RegexOption.IGNORE_CASE), "It's")
-            .replace(Regex("""\bI'm(?:'[ms])+\b""", RegexOption.IGNORE_CASE), "I'm")
-            .replace(Regex("""\bdon'm\b""", RegexOption.IGNORE_CASE), "don't")
-            .replace(Regex("""\bI's\b"""), "I'm")
-            .replace(Regex("""(?:\b(?:I'm|I's|It's|I)\s+){2,}(?:I'm|I's|It's|I)\b""", RegexOption.IGNORE_CASE), "I'm")
-            .replace(Regex("""\b(\w+)(?:\s+\1\b){2,}""", RegexOption.IGNORE_CASE), "$1")
-            .replace(Regex("""\bmuch more eff\.{2,}""", RegexOption.IGNORE_CASE), "much more efficient.")
-
-        return text.trim()
-    }
-
-    /**
-     * Unicode-aware check for whether a code point is an emoji base character
-     * (handles BMP symbols/dingbats and supplementary planes including U+1F000..U+1FAFF).
-     */
-    private fun isEmojiCodePoint(cp: Int): Boolean {
-        return (cp in 0x1F300..0x1FAFF) ||
-            (cp in 0x2600..0x27BF) ||
-            (cp in 0x1F1E6..0x1F1FF) ||
-            (cp == 0x231A || cp == 0x231B || cp in 0x23E9..0x23F3 || cp in 0x23F8..0x23FA) ||
-            (cp == 0x2B50 || cp == 0x2B55 || cp == 0x3030 || cp == 0x303D || cp == 0x3297 || cp == 0x3299)
-    }
-
-    /**
-     * Extracts the first full emoji grapheme cluster (preserving variation selectors, skin-tone modifiers,
-     * regional indicator flag pairs, and ZWJ sequences). Never matches ASCII/pipe characters.
-     */
-    internal fun extractFirstEmoji(text: String): String? {
-        var i = 0
-        while (i < text.length) {
-            val cp = Character.codePointAt(text, i)
-            val charCount = Character.charCount(cp)
-            if (isEmojiCodePoint(cp)) {
-                var end = i + charCount
-                // Consume trailing VS16 (U+FE0F), skin-tone modifiers (U+1F3FB..U+1F3FF),
-                // regional indicator pair, or ZWJ (U+200D) + next emoji code point.
-                while (end < text.length) {
-                    val nextCp = Character.codePointAt(text, end)
-                    val nextCount = Character.charCount(nextCp)
-                    if (nextCp == 0xFE0F || nextCp in 0x1F3FB..0x1F3FF ||
-                        (cp in 0x1F1E6..0x1F1FF && nextCp in 0x1F1E6..0x1F1FF)) {
-                        end += nextCount
-                    } else if (nextCp == 0x200D && end + nextCount < text.length) {
-                        val afterZwj = Character.codePointAt(text, end + nextCount)
-                        end += nextCount + Character.charCount(afterZwj)
-                    } else {
-                        break
-                    }
-                }
-                return text.substring(i, end)
-            }
-            i += charCount
-        }
-        return null
-    }
-
-    internal fun containsEmoji(text: String): Boolean = extractFirstEmoji(text) != null
-
-    private fun wrapResponse(raw: String): String {
-        val trimmed = raw.trimStart()
-        if (trimmed.startsWith("[Context", ignoreCase = true) ||
-            trimmed.startsWith("[Sensory", ignoreCase = true) ||
-            trimmed.startsWith("[Telemetry", ignoreCase = true) ||
-            trimmed.startsWith("[Perception", ignoreCase = true) ||
-            trimmed.startsWith("[Intent Hints", ignoreCase = true)) {
-            val hasClosing = trimmed.contains("[/Context]", ignoreCase = true) ||
-                             trimmed.contains("[/Sensory", ignoreCase = true) ||
-                             trimmed.contains("[/Telemetry", ignoreCase = true) ||
-                             trimmed.contains("[/Perception", ignoreCase = true) ||
-                             trimmed.contains("[/Intent Hints", ignoreCase = true)
-            if (!hasClosing) {
-                return ""
-            }
-        }
-        return sanitizeAgentOutput(raw)
-    }
-
-    private fun cleanForTTS(text: String): String {
-        return sanitizeAgentOutput(text)
-            .replace(Regex("""call:[a-z_]+\{.*?\}"""), "")
-            .replace(Regex("""[#*`_~]"""), "")
-            .replace(Regex("""https?://\S+"""), "link")
-            .replace(Regex("""[^\p{L}\p{N}\p{P}\p{Z}]"""), "") // Remove emojis and special symbols
-            .trim()
-    }
+    private fun cleanForTTS(text: String): String =
+        AgentOutputSanitizer.cleanForTTS(text, getAssistantCallSign())
 
     @Volatile var lastAmbientAnnouncement: String? = null
         private set
@@ -1975,145 +1535,15 @@ class GhostAgent(
         }.trimEnd()
     }
 
-    /**
-     * Runs deterministic IntentBagger safety nets (0-9) when the model did not invoke a tool natively.
-     * Returns `Triple(toolName, toolResult, optionalCleanResponseOverride)` or `null` if no net fired.
-     */
     private fun runIntentBaggerSafetyNets(
         message: String,
         cleanResponse: String,
         baggedIntents: List<IntentBagger.BaggedIntent>
-    ): Triple<String, String, String?>? {
-        val lowerMsg = message.lowercase(Locale.ROOT)
-        val lowerResp = cleanResponse.lowercase(Locale.ROOT)
+    ): Triple<String, String, String?>? =
+        fallbackToolExecutor.runIntentBaggerSafetyNets(message, cleanResponse, baggedIntents)
 
-        baggedIntents.firstOrNull { it.tool == "run_js" }?.let { skillIntent ->
-            Timber.i("GhostAgent: Safety net firing bagged interactive skill: ${skillIntent.paramsJson}")
-            val res = mcpTool.execute_action("run_js", skillIntent.paramsJson)
-            val out = res["result"] ?: res["output"]
-            if (out != null && !res.containsKey("error")) {
-                val overrideResp = if (lowerResp.contains("isn't loaded") || lowerResp.contains("not available") || lowerResp.contains("can't directly")) {
-                    "Here's that generated for you right now, ${Constants.getUserTitle(context)}."
-                } else null
-                return Triple("run_js", out, overrideResp)
-            }
-        }
-
-        baggedIntents.firstOrNull { it.tool == "alarm" }?.let { alarmIntent ->
-            val userWantedAlarm = lowerMsg.contains("alarm") || lowerMsg.contains("wake")
-            val modelClaimsAlarm = lowerResp.contains("alarm") || lowerResp.contains("set") || lowerResp.contains("done")
-            if (userWantedAlarm || modelClaimsAlarm) {
-                Timber.i("GhostAgent: Safety net firing bagged alarm: ${alarmIntent.paramsJson}")
-                val res = mcpTool.execute_action("alarm", alarmIntent.paramsJson)
-                return Triple("alarm", res["output"] ?: res["result"] ?: "Alarm scheduled", null)
-            }
-        }
-
-        baggedIntents.firstOrNull { it.tool == "timer" }?.let { timerIntent ->
-            val userWantedTimer = lowerMsg.contains("timer") || lowerMsg.contains("countdown")
-            val modelClaimsTimer = lowerResp.contains("timer") || lowerResp.contains("set") || lowerResp.contains("done")
-            if (userWantedTimer || modelClaimsTimer) {
-                Timber.i("GhostAgent: Safety net firing bagged timer: ${timerIntent.paramsJson}")
-                val res = mcpTool.execute_action("timer", timerIntent.paramsJson)
-                return Triple("timer", res["output"] ?: res["result"] ?: "Timer scheduled", null)
-            }
-        }
-
-        baggedIntents.firstOrNull { it.tool == "app" || it.tool == "open_app" }?.let { appIntent ->
-            val userWantedApp = lowerMsg.startsWith("open ") || lowerMsg.startsWith("launch ") ||
-                lowerMsg.contains("open the ") || lowerMsg.contains("launch the ") ||
-                lowerMsg.endsWith(" please")
-            if (userWantedApp) {
-                Timber.i("GhostAgent: Safety net firing bagged app: ${appIntent.paramsJson}")
-                val res = mcpTool.execute_action("app", appIntent.paramsJson)
-                return Triple("app", res["output"] ?: res["result"] ?: "App launched", null)
-            }
-        }
-
-        baggedIntents.firstOrNull { it.tool == "media" || it.tool == "music" }?.let { mediaIntent ->
-            val userWantedMedia = lowerMsg.contains("pause") || lowerMsg.contains("play") ||
-                lowerMsg.contains("skip") || lowerMsg.contains("next") ||
-                lowerMsg.contains("previous")
-            if (userWantedMedia) {
-                Timber.i("GhostAgent: Safety net firing bagged media: ${mediaIntent.paramsJson}")
-                val res = mcpTool.execute_command("music", mediaIntent.paramsJson)
-                return Triple("music", res["output"] ?: res["result"] ?: "Media dispatched", null)
-            }
-        }
-
-        baggedIntents.firstOrNull { it.tool == "flashlight" }?.let { flashIntent ->
-            if (lowerMsg.contains("flashlight") || lowerMsg.contains("torch")) {
-                Timber.i("GhostAgent: Safety net firing bagged flashlight: ${flashIntent.paramsJson}")
-                val res = mcpTool.execute_action("flashlight", flashIntent.paramsJson)
-                return Triple("flashlight", res["output"] ?: res["result"] ?: "Flashlight toggled", null)
-            }
-        }
-
-        baggedIntents.firstOrNull { it.tool == "volume" }?.let { volumeIntent ->
-            if (lowerMsg.contains("volume") || lowerMsg.contains("mute") || lowerMsg.contains("sound")) {
-                Timber.i("GhostAgent: Safety net firing bagged volume: ${volumeIntent.paramsJson}")
-                val res = mcpTool.execute_command("volume", volumeIntent.paramsJson)
-                return Triple("volume", res["output"] ?: res["result"] ?: "Volume adjusted", null)
-            }
-        }
-
-        baggedIntents.firstOrNull { it.tool == "status" }?.let {
-            if (lowerMsg.contains("status") || lowerMsg.contains("battery")) {
-                Timber.i("GhostAgent: Safety net firing bagged status")
-                val res = mcpTool.execute_command("status", "")
-                return Triple("status", res["output"] ?: res["result"] ?: "Status checked", null)
-            }
-        }
-
-        baggedIntents.firstOrNull { it.tool == "consult_peer" }?.let { peerIntent ->
-            Timber.i("GhostAgent: Safety net firing bagged consult_peer: ${peerIntent.paramsJson}")
-            val res = mcpTool.execute_action("consult_peer", peerIntent.paramsJson)
-            val out = res["output"] ?: res["result"]
-            if (!out.isNullOrBlank()) {
-                return Triple("consult_peer", out, "")
-            }
-        }
-
-        baggedIntents.firstOrNull { it.tool == "list_tasks" || it.tool == "cancel_task" }?.let { taskIntent ->
-            Timber.i("GhostAgent: Safety net firing bagged ${taskIntent.tool}: ${taskIntent.paramsJson}")
-            val res = mcpTool.execute_command(taskIntent.tool, taskIntent.paramsJson)
-            val out = res["output"] ?: res["result"]
-            if (!out.isNullOrBlank()) {
-                return Triple(taskIntent.tool, out, out)
-            }
-        }
-
-        return null
-    }
-
-    private fun rescueHallucinatedSearchPromise(message: String, cleanResponse: String): String? {
-        val lowerMsg = message.lowercase(Locale.ROOT)
-        val promisedSearch = cleanResponse.length < 280 && Regex(
-            """\b(i'?m going to search|i'?ll search|let me search|searching for the lyrics|pulling up the lyrics|look up the lyrics)\b""",
-            RegexOption.IGNORE_CASE
-        ).containsMatchIn(cleanResponse)
-        val askedForLyrics = Regex("""\blyrics?\b""", RegexOption.IGNORE_CASE).containsMatchIn(lowerMsg)
-        if (!promisedSearch && !askedForLyrics) return null
-
-        val activeTitle = com.ghost.api.audio.SystemVisualizer.activeMediaTitle
-        val activeArtist = com.ghost.api.audio.SystemVisualizer.activeMediaArtist
-        val query = when {
-            askedForLyrics && !activeTitle.isNullOrBlank() ->
-                listOfNotNull(activeTitle, activeArtist, "lyrics").joinToString(" ")
-            else -> {
-                val quoted = Regex(""""([^"]{3,80})"""").find(cleanResponse)?.groupValues?.get(1)
-                if (!quoted.isNullOrBlank()) {
-                    if (askedForLyrics || cleanResponse.contains("lyrics", ignoreCase = true)) "$quoted lyrics" else quoted
-                } else {
-                    message.trim().take(120)
-                }
-            }
-        }
-        if (query.isBlank()) return null
-        Timber.i("GhostAgent: Rescuing unexecuted search/lyrics promise with query='$query'")
-        val res = mcpTool.execute_action("search", JSONObject().put("query", query).toString())
-        return (res["output"] ?: res["result"])?.takeIf { it.isNotBlank() }
-    }
+    private fun rescueHallucinatedSearchPromise(message: String, cleanResponse: String): String? =
+        fallbackToolExecutor.rescueHallucinatedSearchPromise(message, cleanResponse)
 
     private fun consumeSpokenBarks() {
         synchronized(recentReflexBarks) {
@@ -2123,97 +1553,16 @@ class GhostAgent(
     }
 
     companion object {
-        /**
-         * Trims text to at most [maxChars] without slicing mid-word (prefers last newline or space).
-         */
-        internal fun trimAtWordBoundary(text: String, maxChars: Int): String {
-            val trimmed = text.trim()
-            if (trimmed.length <= maxChars) return trimmed
-            val slice = trimmed.substring(0, maxChars)
-            val lastNewline = slice.lastIndexOf('\n')
-            if (lastNewline >= (maxChars * 0.65f).toInt()) {
-                return slice.substring(0, lastNewline).trimEnd()
-            }
-            val lastSpace = slice.lastIndexOf(' ')
-            return if (lastSpace >= (maxChars * 0.65f).toInt()) {
-                slice.substring(0, lastSpace).trimEnd()
-            } else {
-                slice.trimEnd()
-            }
-        }
+        internal fun trimAtWordBoundary(text: String, maxChars: Int): String =
+            AgentCheckpointStore.trimAtWordBoundary(text, maxChars)
 
-        /**
-         * Splits [history] into (toCompact, toKeep) targeting [keepCount] trailing messages while ensuring
-         * the kept tail never starts with orphaned `assistant` turns detached from their `user` prompt.
-         */
         internal fun alignKeptHistoryToUserStart(
             history: List<AgentMessage>,
             keepCount: Int
-        ): Pair<List<AgentMessage>, List<AgentMessage>> {
-            if (history.size <= keepCount) return emptyList<AgentMessage>() to history.toList()
-            var splitIdx = history.size - keepCount
-            // Prefer stepping back 1 if the preceding message is the matching user turn;
-            // otherwise advance past leading orphan assistant messages.
-            if (history[splitIdx].role != "user") {
-                if (splitIdx > 0 && history[splitIdx - 1].role == "user") {
-                    splitIdx -= 1
-                } else {
-                    while (splitIdx < history.size && history[splitIdx].role != "user") {
-                        splitIdx++
-                    }
-                }
-            }
-            return history.subList(0, splitIdx).toList() to history.subList(splitIdx, history.size).toList()
-        }
+        ): Pair<List<AgentMessage>, List<AgentMessage>> =
+            AgentCheckpointStore.alignKeptHistoryToUserStart(history, keepCount)
 
-        private val FALLBACK_TOOL_HEADER_REGEX = Regex(
-            """(?:call:\s*)?(turnOnFlashlight|turnOffFlashlight|toggle_torch|toggleTorch|set_alarm|setAlarm|execute_command|executeCommand|execute_action|runMcpTool|run_js|runjs|load_skill|loadskill|search|execute_background_search|consult_peer|consultpeer|flashlight|open_app|openApp|launch_app|app|media|alarm|timer|set_edge_lights|search_files|list_files)\s*([{(])"""
-        )
-
-        /**
-         * Extracts the first fallback tool call name and its balanced `{...}` or `(...)` argument body,
-         * properly handling nested braces/parentheses and escaped quotes inside string literals.
-         */
-        internal fun extractBalancedToolCall(rawResponse: String): Pair<String, String>? {
-            val match = FALLBACK_TOOL_HEADER_REGEX.find(rawResponse) ?: return null
-            val actionName = match.groupValues[1]
-            val openChar = match.groupValues[2][0]
-            val closeChar = if (openChar == '{') '}' else ')'
-            val openIndex = match.range.last
-
-            var depth = 0
-            var inString = false
-            var quoteChar = '\u0000'
-            var escaped = false
-
-            for (i in openIndex until rawResponse.length) {
-                val c = rawResponse[i]
-                if (inString) {
-                    if (escaped) {
-                        escaped = false
-                    } else if (c == '\\') {
-                        escaped = true
-                    } else if (c == quoteChar) {
-                        inString = false
-                    }
-                    continue
-                }
-                when (c) {
-                    '"', '\'' -> {
-                        inString = true
-                        quoteChar = c
-                    }
-                    openChar -> depth++
-                    closeChar -> {
-                        depth--
-                        if (depth == 0) {
-                            val body = rawResponse.substring(openIndex + 1, i)
-                            return actionName to body
-                        }
-                    }
-                }
-            }
-            return null
-        }
+        internal fun extractBalancedToolCall(rawResponse: String): Pair<String, String>? =
+            FallbackToolExecutor.extractBalancedToolCall(rawResponse)
     }
 }
