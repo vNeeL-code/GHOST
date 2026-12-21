@@ -224,4 +224,41 @@ class AuditHardeningTest {
             corrupt.delete()
         }
     }
+
+    @Test
+    fun `LoraManager scans valid cartridges, filters tiny or non-adapter files, and builds LoraConfig`() {
+        val tempDir = java.nio.file.Files.createTempDirectory("ghost_lora_test_").toFile()
+        try {
+            val validText = java.io.File(tempDir, "carolina_tools_v1.tflite").apply {
+                writeBytes(ByteArray(2048) { 1 })
+            }
+            val validAudio = java.io.File(tempDir, "gemma_audio_en.lora").apply {
+                writeBytes(ByteArray(4096) { 2 })
+            }
+            // Should be ignored: too small, wrong extension, hidden file
+            java.io.File(tempDir, "tiny.tflite").writeBytes(ByteArray(128))
+            java.io.File(tempDir, "notes.txt").writeBytes(ByteArray(4096))
+            java.io.File(tempDir, ".hidden.tflite").writeBytes(ByteArray(4096))
+
+            val found = com.ghost.api.logic.LoraManager.scanDirectories(listOf(tempDir, tempDir))
+            assertEquals(2, found.size)
+            assertEquals("carolina_tools_v1", found[0].displayName)
+            assertFalse(found[0].isAudio)
+            assertEquals("gemma_audio_en", found[1].displayName)
+            assertTrue(found[1].isAudio)
+
+            assertNull(com.ghost.api.logic.LoraManager.buildLoraConfig(null, null))
+            assertNull(com.ghost.api.logic.LoraManager.buildLoraConfig("  ", ""))
+
+            val cfg = com.ghost.api.logic.LoraManager.buildLoraConfig(validText.absolutePath, validAudio.absolutePath)
+            assertNotNull(cfg)
+            assertEquals(validText.absolutePath, cfg!!.loraPath)
+            assertEquals(validAudio.absolutePath, cfg.audioLoraPath)
+
+            assertEquals("2.5 MB", com.ghost.api.logic.LoraManager.formatSizeMb((2.5 * 1024 * 1024).toLong()))
+            assertEquals("24 MB", com.ghost.api.logic.LoraManager.formatSizeMb(24L * 1024 * 1024))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

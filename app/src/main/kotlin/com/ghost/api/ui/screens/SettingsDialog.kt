@@ -441,6 +441,135 @@ fun SettingsDialog(
                             }
                         }
                         item {
+                            var activeLoraPath by remember {
+                                mutableStateOf(prefs.getString(Constants.PREF_ACTIVE_LORA_PATH, null))
+                            }
+                            var loraScanTick by remember { mutableStateOf(0) }
+                            val discoveredLoras = remember(loraScanTick) {
+                                com.ghost.api.logic.LoraManager.discoverLocalLoras(context)
+                                    .filter { !it.isAudio }
+                            }
+
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(cardBg)
+                                    .padding(14.dp)
+                            ) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "LoRA Cartridge (Hot-Swap)",
+                                        fontSize = 13.sp,
+                                        fontWeight = FontWeight.Medium,
+                                        color = Color.White
+                                    )
+                                    Text(
+                                        text = "↻ Rescan",
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = accentColor,
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(6.dp))
+                                            .clickable { loraScanTick++ }
+                                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                                    )
+                                }
+                                Text(
+                                    text = "Drop .tflite / .lora adapters into Documents/GHOST/loras/ to hot-swap without reloading the base model.",
+                                    fontSize = 11.sp,
+                                    color = textDim,
+                                    lineHeight = 14.sp,
+                                    modifier = Modifier.padding(top = 2.dp, bottom = 8.dp)
+                                )
+
+                                // Base (None) option
+                                val isBaseSelected = activeLoraPath.isNullOrBlank()
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .clip(RoundedCornerShape(8.dp))
+                                        .background(if (isBaseSelected) accentColor.copy(alpha = 0.22f) else Color(0xFF1A1D24))
+                                        .border(
+                                            1.dp,
+                                            if (isBaseSelected) accentColor else Color(0x22FFFFFF),
+                                            RoundedCornerShape(8.dp)
+                                        )
+                                        .clickable {
+                                            activeLoraPath = null
+                                            val svc = gemmaService ?: GemmaService.instance
+                                            if (svc != null) {
+                                                svc.applyLoraSelection(null)
+                                            } else {
+                                                prefs.edit().remove(Constants.PREF_ACTIVE_LORA_PATH).apply()
+                                                com.ghost.api.ui.GhostHudDispatcher.show(context, "Base model active (No LoRA) 🧠")
+                                            }
+                                        }
+                                        .padding(horizontal = 10.dp, vertical = 8.dp),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "Base Weights (No LoRA)",
+                                        fontSize = 12.sp,
+                                        fontWeight = if (isBaseSelected) FontWeight.Bold else FontWeight.Normal,
+                                        color = if (isBaseSelected) Color.White else Color(0xCCFFFFFF)
+                                    )
+                                    if (isBaseSelected) {
+                                        Text("ACTIVE", fontSize = 10.sp, fontWeight = FontWeight.Bold, color = accentColor)
+                                    }
+                                }
+
+                                for (cartridge in discoveredLoras) {
+                                    Spacer(modifier = Modifier.height(6.dp))
+                                    val isSel = activeLoraPath == cartridge.path
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (isSel) accentColor.copy(alpha = 0.22f) else Color(0xFF1A1D24))
+                                            .border(
+                                                1.dp,
+                                                if (isSel) accentColor else Color(0x22FFFFFF),
+                                                RoundedCornerShape(8.dp)
+                                            )
+                                            .clickable {
+                                                activeLoraPath = cartridge.path
+                                                val svc = gemmaService ?: GemmaService.instance
+                                                if (svc != null) {
+                                                    svc.applyLoraSelection(cartridge.path)
+                                                } else {
+                                                    prefs.edit().putString(Constants.PREF_ACTIVE_LORA_PATH, cartridge.path).apply()
+                                                    com.ghost.api.ui.GhostHudDispatcher.show(context, "LoRA queued: ${cartridge.displayName}")
+                                                }
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        horizontalArrangement = Arrangement.SpaceBetween,
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        Text(
+                                            text = cartridge.displayName,
+                                            fontSize = 12.sp,
+                                            fontWeight = if (isSel) FontWeight.Bold else FontWeight.Normal,
+                                            color = if (isSel) Color.White else Color(0xCCFFFFFF),
+                                            modifier = Modifier.weight(1f).padding(end = 8.dp),
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                        Text(
+                                            text = com.ghost.api.logic.LoraManager.formatSizeMb(cartridge.sizeBytes),
+                                            fontSize = 10.sp,
+                                            color = if (isSel) accentColor else textDim
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                        item {
                             val sidecarScope = rememberCoroutineScope()
                             var sidecarActive by remember { mutableStateOf(com.ghost.api.logic.EmbeddingSidecar.isNeuralSidecarActive()) }
                             var sidecarProgress by remember { mutableStateOf<String?>(null) }

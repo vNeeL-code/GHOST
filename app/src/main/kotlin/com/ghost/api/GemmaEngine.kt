@@ -45,6 +45,38 @@ class GemmaEngine(private val context: Context) : LlmBackend {
     private val isBusy = java.util.concurrent.atomic.AtomicBoolean(false)
 
     /**
+     * Creates a LiteRT-LM [Conversation] attaching any active dynamic [com.google.ai.edge.litertlm.LoraConfig].
+     * If loading the LoRA cartridge fails (e.g., incompatible base model or corrupt adapter),
+     * automatically falls back to the base model (`loraConfig = null`) so inference never bricks.
+     */
+    private fun createConversationWithLora(eng: Engine, systemPrompt: String): Conversation {
+        val sysInstr = if (systemPrompt.isNotBlank()) Contents.of(systemPrompt) else null
+        val mappedTools = toolSets.map { tool(it) }
+        val loraConfig = com.ghost.api.logic.LoraManager.resolveActiveLoraConfig(context)
+        if (loraConfig != null) {
+            try {
+                val withLora = ConversationConfig(
+                    samplerConfig = samplerConfig,
+                    systemInstruction = sysInstr,
+                    tools = mappedTools,
+                    loraConfig = loraConfig
+                )
+                val conv = eng.createConversation(withLora)
+                Timber.i("GemmaEngine: Attached dynamic LoRA cartridge (lora=${loraConfig.loraPath}, audioLora=${loraConfig.audioLoraPath})")
+                return conv
+            } catch (e: Throwable) {
+                Timber.w(e, "GemmaEngine: Dynamic LoRA failed to attach (${loraConfig.loraPath}); falling back to base weights.")
+            }
+        }
+        val baseConfig = ConversationConfig(
+            samplerConfig = samplerConfig,
+            systemInstruction = sysInstr,
+            tools = mappedTools
+        )
+        return eng.createConversation(baseConfig)
+    }
+
+    /**
      * Safely closes any retired Conversation that was handed off by a late-finishing native callback thread.
      * Must be called while holding [sessionMutex].
      */
@@ -181,13 +213,7 @@ class GemmaEngine(private val context: Context) : LlmBackend {
                     newEngine.initialize()
                     ExperimentalFlags.enableSpeculativeDecoding = false
 
-                    val conversationConfig = ConversationConfig(
-                        samplerConfig = samplerConfig,
-                        systemInstruction = if (systemPrompt.isNotBlank()) Contents.of(systemPrompt) else null,
-                        tools = toolSets.map { tool(it) }
-                    )
-
-                    val newConversation = newEngine.createConversation(conversationConfig)
+                    val newConversation = createConversationWithLora(newEngine, systemPrompt)
                     candidateConversation = newConversation
 
                     try { conversation?.close() } catch (_: Throwable) {}
@@ -268,12 +294,7 @@ class GemmaEngine(private val context: Context) : LlmBackend {
                     val eng = engine
                     if (eng != null) {
                         try {
-                            val config = ConversationConfig(
-                                samplerConfig = samplerConfig,
-                                systemInstruction = if (lastSystemPrompt.isNotBlank()) Contents.of(lastSystemPrompt) else null,
-                                tools = toolSets.map { tool(it) }
-                            )
-                            conversation = eng.createConversation(config)
+                            conversation = createConversationWithLora(eng, lastSystemPrompt)
                             Timber.i("GemmaEngine: Auto-recovered conversation from null state.")
                         } catch (e: Exception) {
                             Timber.e(e, "GemmaEngine: Failed to auto-recover conversation")
@@ -471,12 +492,7 @@ class GemmaEngine(private val context: Context) : LlmBackend {
                             val eng = engine
                             if (eng != null) {
                                 try {
-                                    val resetConfig = ConversationConfig(
-                                        samplerConfig = samplerConfig,
-                                        systemInstruction = if (lastSystemPrompt.isNotBlank()) Contents.of(lastSystemPrompt) else null,
-                                        tools = toolSets.map { tool(it) }
-                                    )
-                                    conversation = eng.createConversation(resetConfig)
+                                    conversation = createConversationWithLora(eng, lastSystemPrompt)
                                     Timber.i("Recreated clean conversation after loop detection.")
                                 } catch (e: Exception) {
                                     Timber.w(e, "Error recreating conversation on loop detect")
@@ -520,12 +536,7 @@ class GemmaEngine(private val context: Context) : LlmBackend {
                 conversation?.close()
                 conversation = null
 
-                val config = ConversationConfig(
-                    samplerConfig = samplerConfig,
-                    systemInstruction = if (systemPrompt.isNotBlank()) Contents.of(systemPrompt) else null,
-                    tools = toolSets.map { tool(it) }
-                )
-                conversation = eng.createConversation(config)
+                conversation = createConversationWithLora(eng, systemPrompt)
                 Timber.i("Clean conversation soft reset succeeded.")
             } catch (e: Exception) {
                 Timber.e(e, "Soft reset completely failed")

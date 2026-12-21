@@ -603,6 +603,40 @@ class GemmaService : Service(), AgentPlatformCallbacks {
     }
 
     /**
+     * Hot-swaps the active LiteRT-LM LoRA cartridge (or detaches back to base weights when null)
+     * via `softReset()` without reloading the base `.litertlm` model.
+     */
+    fun applyLoraSelection(loraPath: String?) {
+        val prefs = getSharedPreferences(Constants.PREFS_NAME, Context.MODE_PRIVATE)
+        if (loraPath.isNullOrBlank()) {
+            prefs.edit().remove(Constants.PREF_ACTIVE_LORA_PATH).apply()
+        } else {
+            prefs.edit().putString(Constants.PREF_ACTIVE_LORA_PATH, loraPath).apply()
+        }
+        val label = loraPath?.let { File(it).nameWithoutExtension } ?: "Base (None)"
+        serviceScope.launch {
+            if (isGemmaLoaded() && ::ghostAgent.isInitialized && ghostAgent.isReady) {
+                try {
+                    ghostAgent.softReset()
+                    withContext(Dispatchers.Main) {
+                        val msg = if (loraPath.isNullOrBlank()) "Base model active (No LoRA) 🧠" else "LoRA cartridge active: $label ⚡"
+                        com.ghost.api.ui.GhostHudDispatcher.show(this@GemmaService, msg)
+                    }
+                } catch (e: Exception) {
+                    Timber.w(e, "Failed to hot-swap LoRA cartridge")
+                    withContext(Dispatchers.Main) {
+                        com.ghost.api.ui.GhostHudDispatcher.show(this@GemmaService, "LoRA swap failed — using base weights ⚠️")
+                    }
+                }
+            } else {
+                withContext(Dispatchers.Main) {
+                    com.ghost.api.ui.GhostHudDispatcher.show(this@GemmaService, "LoRA queued: $label")
+                }
+            }
+        }
+    }
+
+    /**
      * Updates summon triggers (Shake, Edge Nub, or Both) based on user preference.
      */
     fun updateSummonControls() {

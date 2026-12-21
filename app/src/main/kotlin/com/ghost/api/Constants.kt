@@ -265,6 +265,8 @@ object Constants {
     }
 
     const val PREF_SELECTED_MODEL = "selected_model_core"   // "E4B", "E2B"
+    const val PREF_ACTIVE_LORA_PATH = "active_lora_path"    // Dynamic LiteRT-LM LoRA cartridge path (null = base)
+    const val PREF_ACTIVE_AUDIO_LORA_PATH = "active_audio_lora_path"
     const val PREF_VISUALIZER_PRESET = "visualizer_preset"  // "OPTION_A", "OPTION_B", "OPTION_C", "OPTION_D"
     const val PREF_OPERATOR_AVATAR = "operator_avatar_emoji"
     const val PREF_EDGE_LIGHTS_ENABLED = "edge_lights_enabled"
